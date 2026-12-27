@@ -220,7 +220,14 @@ function modFilters(label) {
 }
 
 function searchText(item) {
-  return html([item.name, item.archive, item.nexus?.modId, item.nexus?.fileId].filter(Boolean).join(' ').toLowerCase());
+  return html([item.name, item.archive, item.nexus?.modId, item.nexus?.fileId, item.nexus?.name].filter(Boolean).join(' ').toLowerCase());
+}
+
+function nexusIcon(item) {
+  if (!item.nexus) return '';
+  const label = 'Open ' + item.name + ' on Nexus Mods (#' + item.nexus.modId + ')';
+  return button('nexus-page', icon('external'), 'icon nexus-icon', data(item.nexus.modId) +
+    ' title="' + html(label) + '" aria-label="' + html(label) + '"');
 }
 
 function filterMods() {
@@ -279,7 +286,7 @@ function loadout() {
       icon('grip') + '</span><input class="order-position" data-order-position type="number" min="1" max="' + active.mods.length +
       '" value="' + (index + 1) + '" aria-label="Load order position for ' + html(item.name) + '" title="Edit load order position">' +
       '<input type="checkbox" data-toggle="' + entry.id + '" aria-label="Enable ' + html(item.name) + '" ' +
-      (entry.enabled ? 'checked' : '') + '><div class="item"><strong>' + html(item.name) + '</strong><small>' + summary + '</small></div>' +
+      (entry.enabled ? 'checked' : '') + '><div class="item"><strong>' + html(item.name) + nexusIcon(item) + '</strong><small>' + summary + '</small></div>' +
       (needsSetup ? tag('Setup', 'attn') : item.csvs?.length && !csvCount ? tag('CSV available') : '') +
       (item.warnings?.length ? tag('Import notes', 'attn') : '') + '<div class="actions">' +
       button('move-up', icon('up'), 'icon', attr + ' aria-label="Move up" title="Move up" data-order-edge="' + (index === 0) + '"') +
@@ -325,22 +332,21 @@ function library() {
     const entry = loadoutMods.get(item.id);
     const status = entry ? (entry.enabled ? 'enabled' : 'disabled') : 'unassigned';
     const row = '<div class="row" data-search-text="' + searchText(item) + '" data-mod-status="' + status + '">';
+    const heading = '<div class="item"><strong>' + html(item.name) + nexusIcon(item) + '</strong><small>';
     if (item.reshadeOnly) {
-      return row + icon('file') + '<div class="item"><strong>' + html(item.name) + '</strong><small>' +
+      return row + icon('file') + heading +
         item.reshadePresets.length + ' ReShade preset' + (item.reshadePresets.length === 1 ? '' : 's') + '</small></div>' +
         button('nav', 'Open ReShade', '', data('reshade')) + button('library-mod', 'Manage', '', attr) + '</div>';
     }
     if (item.appearancePreset) {
-      return row + icon('file') + '<div class="item"><strong>' + html(item.name) +
-        '</strong><small>Elden Sliders JSON · Character appearance</small></div>' + tag('Appearance preset') +
+      return row + icon('file') + heading + 'Elden Sliders JSON · Character appearance</small></div>' + tag('Appearance preset') +
         button('apply-preset', 'Add to Favorites', '', attr) + button('library-mod', 'Manage', '', attr) + '</div>';
     }
     if (item.sliderSheets?.length) {
-      return row + icon('file') + '<div class="item"><strong>' + html(item.name) +
-        '</strong><small>Character preset · Enter sliders in Elden Ring</small></div>' + tag('Slider guide') +
+      return row + icon('file') + heading + 'Character preset · Enter sliders in Elden Ring</small></div>' + tag('Slider guide') +
         button('view-sliders', 'View sliders', '', attr) + button('library-mod', 'Manage', '', attr) + '</div>';
     }
-    return row + icon('box') + '<div class="item"><strong>' + html(item.name) + '</strong><small>' +
+    return row + icon('box') + heading +
       number(item.fileCount) + ' files · ' + item.candidates.length + ' asset folders · ' + item.natives.length + ' DLLs' +
       (item.csvs?.length ? ' · ' + item.csvs.length + ' CSV patches' : '') +
       (item.nexus?.version ? ' · Nexus ' + html(item.nexus.version) : '') +
@@ -348,10 +354,12 @@ function library() {
         active.immutable ? '' : button('mod-add', 'Add to profile', '', attr)) +
       button('library-mod', 'Manage', '', attr) + '</div>';
   }).join('');
+  const suggestions = state.settings.suggestNexus !== false && state.mods.filter(item => item.nexusSuggestion).length;
   return title('Collection', 'Mod library', 'Manage installed mods and character presets.') + dropzone() +
     panel('Library items', number(state.mods.length) + ' in library · Status in ' + html(active.name),
       entries ? modFilters('Search mod library') + entries + noMatches : '<div class="empty"><h3>No mods imported yet</h3><p>Start with a mod archive or an extracted folder.</p></div>',
-      button('open-data', 'Open folder', 'subtle', data('library')));
+      '<div class="actions">' + button('nexus-review', 'Find Nexus matches' + (suggestions ? ' (' + suggestions + ')' : '')) +
+      button('open-data', 'Open folder', 'subtle', data('library')) + '</div>');
 }
 
 function visuals() {
@@ -370,7 +378,7 @@ function visuals() {
     const description = preset.effects.length
       ? preset.effects.length + ' enabled shader files · ' + file
       : 'ReShade preset · ' + file;
-    return line(html(name), html(description),
+    return line(html(name) + nexusIcon(item), html(description),
       button(selected ? 'reshade-off' : 'reshade-select', selected ? 'Unselect' : 'Select', '',
         data(item.id) + ' data-index="' + index + '" aria-label="' + (selected ? 'Unselect ' : 'Select ') + html(name) + '"') +
       button('library-mod', 'Manage', 'subtle', data(item.id)));
@@ -405,7 +413,7 @@ function presets() {
   const entries = savedPresets();
   const selected = selectedPresetSave();
   const available = presetState?.slots.some(slot => slot.status === 'empty');
-  const libraryRows = entries.map(item => '<div class="row">' + icon('file') + '<div class="item"><strong>' + html(item.name) +
+  const libraryRows = entries.map(item => '<div class="row">' + icon('file') + '<div class="item"><strong>' + html(item.name) + nexusIcon(item) +
     '</strong><small>Appearance JSON</small></div>' + button('preset-add', 'Add Favorite', '', data(item.id) +
       (!available || state.running ? ' disabled' : '')) + button('library-mod', 'Manage', '', data(item.id)) + '</div>').join('');
   const libraryPanel = panel('Saved presets', available ? 'Add a preset to the first empty slot in the selected save.'
@@ -449,7 +457,7 @@ function nexus() {
   const account = state.account;
   const list = details ? panel(html(details.name), html(details.summary), details.files.map(file => {
     const installed = state.mods.some(item => item.nexus?.modId === details.id && item.nexus?.fileId === file.id);
-    const archive = /\.(zip|7z|rar|csv)$/i.test(file.archive || '');
+    const archive = /\.(zip|7z|rar|csv|ini)$/i.test(file.archive || '');
     const action = installed ? tag('Installed', 'ok') : archive
       ? button(account?.premium ? 'nexus-direct' : 'nexus-browser', account?.premium ? 'Download' : 'Get on Nexus', '', data(file.id))
       : tag('Extract and import folder');
@@ -531,6 +539,8 @@ function settings() {
     )) +
     panel('App updates', '', '<div class="panel-body" id="update-settings">' + updateSettings() + '</div>') +
     panel('Nexus account', 'Personal API key for this development build. Windows encrypts the saved credential.', body(
+      line('Suggest Nexus links', 'Use archive names to suggest pages in Manage. You can always scan the library manually.',
+        checkbox('suggestNexus', 'Enabled', paths.suggestNexus !== false)) +
       line(state.account ? html(state.account.name) : 'Account', state.account ? (state.account.premium ? 'Premium' : 'Standard') : 'Connect with your personal API key',
         state.account ? button('nexus-disconnect', 'Disconnect') : button('nexus-connect', 'Connect', 'primary')) +
       line('Mod Manager Download', 'Handle nxm:// links from your browser. This changes the Windows handler for NXM links.',
@@ -589,7 +599,7 @@ function setupMod(id) {
     overlays + natives + csv + '<div class="actions metric">' +
     (item.configs.length ? button('config-list', 'Edit configs', 'subtle', data(id)) : '') +
     button('mod-folder', 'Open folder', 'subtle', data(id)) + button('mod-detach', 'Remove from profile', 'danger subtle', data(id)) +
-    '</div>', 'Save', form => perform(async () => {
+    '</div>' + nexusSection(item), 'Save', form => perform(async () => {
     const root = form.has('root') ? item.candidates[Number(form.get('root'))] ?? null : null;
     const dlls = item.natives.filter((_file, index) => form.has('dll-' + index));
     const overlays = extras.filter(extra => extra.root !== root && form.has('overlay-' + extra.index)).map(extra => extra.root);
@@ -607,7 +617,123 @@ function libraryMod(id) {
     (item.sliderSheets?.length ? button('view-sliders', 'View sliders', '', data(id)) : '') +
     (item.configs.length ? button('config-list', 'Edit configs', '', data(id)) : '') +
     button('mod-folder', 'Open folder', '', data(id)) + button('mod-remove', 'Delete from library', 'danger subtle', data(id)) +
-    '</div>', 'Save', form => perform(() => app.invoke('mods:rename', id, form.get('name'))));
+    '</div>' + nexusSection(item), 'Save', form => perform(() => app.invoke('mods:rename', id, form.get('name'))));
+}
+
+function nexusPageLink(modId) {
+  return button('nexus-page', 'Nexus #' + html(modId) + ' ' + icon('external'), 'text', data(modId));
+}
+
+function nexusSection(item) {
+  const link = item.nexus;
+  const suggestion = state.settings.suggestNexus !== false && item.nexusSuggestion;
+  const page = link?.modId || suggestion;
+  const status = link ? (link.fileId ? 'Verified file' : 'Linked page') : suggestion ? 'Suggested' : 'Unlinked';
+  const info = link?.fileId ? [link.name, link.author && 'by ' + link.author, link.fileName,
+    'File #' + link.fileId, link.version && 'v' + link.version].filter(Boolean).map(html).join(' · ') :
+    suggestion ? 'Based on the archive name. Check the page before confirming.' :
+    link ? 'You confirmed this page. The installed file is unverified.' : 'Link this item across all your profiles.';
+  const attr = data(item.id);
+  const canVerify = state.account && item.verification && !link?.fileId;
+  return '<section id="nexus-source" class="nexus-source" data-id="' + html(item.id) + '">' +
+    '<div class="actions"><h3>Nexus Mods</h3>' + tag(status, link ? 'ok' : suggestion ? 'attn' : '') +
+    (page ? nexusPageLink(page) : '') + '</div><small>' + info + '</small>' +
+    '<small class="muted">' + html(item.archive) + '</small><div class="actions">' +
+    (suggestion ? button('nexus-confirm', 'Confirm', '', attr) : '') +
+    (page && state.account ? button('nexus-details', 'Check details', 'subtle', data(page)) : '') +
+    (canVerify ? button('nexus-verify', item.verification === 'choose' ? 'Verify original archive…' : 'Verify archive', '', attr) : '') +
+    (page ? button('nexus-change', 'Change', 'subtle') : '') +
+    (link ? button('nexus-unlink', 'Unlink', 'subtle danger', attr) :
+      suggestion ? button('nexus-dismiss', 'Dismiss', 'subtle', attr) : '') +
+    '</div><div id="nexus-manual" class="inline-form"' + (page ? ' hidden' : '') + '>' +
+    '<input id="nexus-input" placeholder="Elden Ring Nexus URL or mod ID" aria-label="Elden Ring Nexus URL or mod ID">' +
+    button('nexus-link-page', 'Link page', '', attr) + '</div>' +
+    '<small id="nexus-feedback" role="status"></small><small class="muted">Link changes save immediately.' +
+    (canVerify ? ' Verification sends only the archive fingerprint to Nexus and links a unique match.' : '') + '</small></section>';
+}
+
+function reviewNexus() {
+  const candidates = state.mods.filter(item => item.nexusSuggestion);
+  if (!candidates.length) return dialog('Find Nexus matches',
+    '<p>No new suggestions. Use Manage on any library item to link an Elden Ring Nexus URL or mod ID.</p>');
+  const rows = candidates.map(item => '<tr><td><input type="checkbox" data-match value="' + html(item.id) +
+    '" aria-label="Select ' + html(item.name) + '"></td><td><strong>' + html(item.name) + '</strong>' +
+    '<small>' + html(item.archive) + '</small><small data-match-details></small></td><td>' +
+    nexusPageLink(item.nexusSuggestion) + (state.account ? button('nexus-details', 'Check details', 'subtle',
+      data(item.nexusSuggestion)) : '') + '</td></tr>').join('');
+  dialog('Find Nexus matches', '<p>Suggestions come from archive names. Open a page to check it first. ' +
+    'Confirming links the page across profiles. Dismissed suggestions stay hidden.</p>' +
+    '<div class="table-wrap review-table nexus-matches"><table><thead><tr><th><input type="checkbox" id="match-all" aria-label="Select all suggestions"></th>' +
+    '<th>Library item and original archive</th><th>Suggested page</th></tr></thead><tbody>' + rows +
+    '</tbody></table></div><div class="actions match-actions"><span id="match-count" role="status">0 selected</span>' +
+    button('nexus-bulk-dismiss', 'Dismiss selected', 'subtle', 'disabled') +
+    button('nexus-bulk-confirm', 'Confirm selected', 'primary', 'disabled') +
+    '</div><small id="nexus-feedback" role="status"></small>');
+}
+
+function updateMatchSelection(target) {
+  const all = $('match-all');
+  const boxes = [...document.querySelectorAll('[data-match]')];
+  if (target === all) for (const box of boxes) box.checked = all.checked;
+  const count = boxes.filter(box => box.checked).length;
+  all.checked = count === boxes.length;
+  all.indeterminate = count > 0 && !all.checked;
+  $('match-count').textContent = count + ' selected';
+  for (const control of document.querySelectorAll('.match-actions button')) control.disabled = !count;
+}
+
+// Only refresh the source section inside Manage. Unrelated edits in the form
+// (asset choices, configs, display name) must survive link operations.
+async function nexusOperation(work) {
+  if (loading) return;
+  const feedback = $('nexus-feedback');
+  loading = true;
+  feedback.textContent = 'Checking…';
+  try {
+    await work(feedback);
+  } catch (error) {
+    feedback.textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
+  } finally {
+    loading = false;
+  }
+}
+
+function changeNexus(action, id) {
+  const ids = id ? [id] : [...document.querySelectorAll('[data-match]:checked')].map(box => box.value);
+  return nexusOperation(async feedback => {
+    if (action === 'verify') {
+      if (!await app.invoke('nexus:verify', id)) { feedback.textContent = ''; return; }
+    } else {
+      await app.invoke('nexus:edit', action, ids, action === 'link' ? $('nexus-input').value : undefined);
+    }
+    await refresh();
+    if (!feedback.isConnected || !$('dialog').open) return;
+    if (id) {
+      $('nexus-source').outerHTML = nexusSection(mod(id));
+    } else {
+      $('dialog').close();
+      toast(action === 'confirm' ? (ids.length === 1 ? 'Nexus link confirmed.' : ids.length + ' Nexus links confirmed.') :
+        (ids.length === 1 ? 'Suggestion dismissed.' : ids.length + ' suggestions dismissed.'));
+    }
+  });
+}
+
+function checkNexusDetails(page) {
+  return nexusOperation(async feedback => {
+    const details = await app.invoke('nexus:mod', page);
+    if (!feedback.isConnected) return;
+    feedback.textContent = '';
+    const describe = item => {
+      const file = details.files.find(file => item.nexus?.fileId ? file.id === item.nexus.fileId : file.archive === item.archive);
+      return [details.name, details.author && 'by ' + details.author, file ? file.name : 'No matching file listed',
+        file?.version && 'v' + file.version].filter(Boolean).join(' · ');
+    };
+    if ($('nexus-source')) feedback.textContent = describe(mod($('nexus-source').dataset.id));
+    for (const box of document.querySelectorAll('[data-match]')) {
+      const item = mod(box.value);
+      if (item.nexusSuggestion === page) box.closest('tr').querySelector('[data-match-details]').textContent = describe(item);
+    }
+  });
 }
 
 function viewSliders(id) {
@@ -810,7 +936,9 @@ function importResult(result) {
     listFilters.library = { query: '', status: 'all' };
     navigate('library');
   }
-  const messages = [...result.errors, ...warnings, ...duplicates, summary, guideSummary, presetSummary, visualSummary].filter(Boolean);
+  const suggested = state.settings.suggestNexus !== false && imported.some(item => item.nexusSuggestion);
+  const messages = [...result.errors, ...warnings, ...duplicates, summary, guideSummary, presetSummary, visualSummary,
+    suggested && 'Review suggested Nexus links in Mod library → Find Nexus matches.'].filter(Boolean);
   if (messages.length) toast(messages.join('\n'), result.errors.length > 0 || warnings.length > 0);
 }
 
@@ -936,6 +1064,17 @@ const actions = {
   'nexus-disconnect': () => perform(() => app.invoke('nexus:disconnect'), 'Nexus account disconnected.'),
   'nexus-register': () => confirm('Handle Nexus download links?', 'Windows will use Ringward for nxm:// links. You can change the handler again in Windows Default Apps.',
     'Register Ringward', () => app.invoke('nexus:register'), 'Nexus download links registered.'),
+  'nexus-page': modId => perform(() => app.invoke('open:external', 'nexus-page', { modId }), undefined, false),
+  'nexus-review': reviewNexus,
+  'nexus-details': checkNexusDetails,
+  'nexus-change': () => { $('nexus-manual').hidden = false; $('nexus-input').focus(); },
+  'nexus-link-page': id => changeNexus('link', id),
+  'nexus-confirm': id => changeNexus('confirm', id),
+  'nexus-dismiss': id => changeNexus('dismiss', id),
+  'nexus-unlink': id => changeNexus('unlink', id),
+  'nexus-verify': id => changeNexus('verify', id),
+  'nexus-bulk-confirm': () => changeNexus('confirm'),
+  'nexus-bulk-dismiss': () => changeNexus('dismiss'),
   'nexus-direct': id => downloadNexus({ modId: details.id, fileId: id }),
   'nexus-browser': id => perform(() => app.invoke('open:external', 'nexus-file', { modId: details.id, fileId: id })),
   'nxm-incoming': () => {
@@ -981,6 +1120,10 @@ document.addEventListener('focusin', event => {
 });
 document.addEventListener('keydown', event => {
   const input = event.target;
+  if (input.id === 'nexus-input' && event.key === 'Enter') {
+    event.preventDefault();
+    return changeNexus('link', $('nexus-source').dataset.id);
+  }
   if (!input.matches('[data-order-position]') || !['Enter', 'Escape'].includes(event.key)) return;
   event.preventDefault();
   if (event.key === 'Escape') input.value = input.defaultValue;
@@ -991,6 +1134,12 @@ document.addEventListener('focusout', event => {
   if (event.target.matches('[data-order-position]')) commitLoadoutPosition(event.target);
 });
 document.addEventListener('change', event => {
+  if (event.target.matches('[data-match], #match-all')) return updateMatchSelection(event.target);
+  if (event.target.name === 'suggestNexus') {
+    if (loading) render();
+    else perform(() => app.invoke('nexus:suggestions', event.target.checked));
+    return;
+  }
   if (event.target.matches('#update-settings input[type="checkbox"]')) {
     if (loading) render();
     else perform(() => app.invoke('updates:preference', event.target.name, event.target.checked));
@@ -1025,12 +1174,17 @@ document.addEventListener('input', event => {
   listFilters[view].query = event.target.value;
   filterMods();
 });
-document.addEventListener('submit', event => {
+document.addEventListener('submit', async event => {
   event.preventDefault();
   if (loading) return;
   const form = new FormData(event.target);
   if (event.target.id === 'dialog-form') {
     const action = modalAction;
+    const input = $('nexus-input');
+    if (input?.value.trim()) {
+      await changeNexus('link', $('nexus-source').dataset.id);
+      if (input.isConnected || !$('dialog').open) return;
+    }
     $('dialog').close();
     action?.(form);
   } else if (event.target.id === 'nexus-lookup') {

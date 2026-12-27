@@ -71,10 +71,20 @@ async function scanCsv(folder, files) {
   return { csvs, rejected };
 }
 
-async function hashFile(file) {
+async function hashFile(file, archiveHash) {
   const hash = createHash('sha256');
-  for await (const block of createReadStream(file)) hash.update(block);
+  for await (const block of createReadStream(file)) {
+    hash.update(block);
+    archiveHash?.update(block);
+  }
   return hash.digest('hex');
+}
+
+// MD5 is the lookup key required by Nexus. Keep SHA-256 for duplicate checks.
+async function fingerprint(file) {
+  const lookup = createHash('md5');
+  const sha256 = await hashFile(file, lookup);
+  return { sha256, md5: lookup.digest('hex') };
 }
 
 function importKind({ archive, looseCsv, appearancePreset }) {
@@ -167,7 +177,10 @@ class Manager {
       profiles: [vanillaProfile(), ...this.state.profiles],
       visual: this.state.visual ?? null,
       reshadeVersion: reshade.VERSION,
-      mods: this.state.mods.map(({ files, sourceKey, contentHash, ...mod }) => ({ ...mod, fileCount: files.length })),
+      mods: this.state.mods.map(({ files, sourceKey, contentHash, archiveMd5, ...mod }) => ({
+        ...mod, fileCount: files.length, nexusSuggestion: nexus.suggestion(mod),
+        verification: archiveMd5 ? 'ready' : sourceKey && MOD_ARCHIVE.test(mod.archive) ? 'choose' : null
+      })),
       backups: this.state.backups.map(({ files, ...backup }) => ({ ...backup, count: files.length })),
       plan: this.plan(this.state.active).report,
       running: Boolean(this.child)
@@ -215,9 +228,59 @@ class Manager {
   }
 
   nexusMod(nexus) {
-    if (!nexus) return undefined;
+    if (!nexus?.fileId) return undefined;
     return this.state.mods.find(mod => mod.nexus &&
       mod.nexus.modId === nexus.modId && mod.nexus.fileId === nexus.fileId);
+  }
+
+  async editNexus(action, ids, input) {
+    if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
+        !['link', 'unlink', 'confirm', 'dismiss'].includes(action) ||
+        (['link', 'unlink'].includes(action) && ids.length !== 1)) throw new Error('Invalid Nexus link selection.');
+    const manual = action === 'link' ? nexus.parseMod(input) : null;
+    await this.update(state => {
+      const mods = new Map(state.mods.map(mod => [mod.id, mod]));
+      for (const id of ids) {
+        const mod = mods.get(id);
+        if (!mod) throw new Error('A selected library item was removed.');
+        const candidate = nexus.suggestion(mod);
+        if (['confirm', 'dismiss'].includes(action) && !candidate) {
+          throw new Error('A suggestion changed. Reopen Find Nexus matches.');
+        }
+        if (action === 'unlink' || action === 'dismiss') {
+          mod.nexus = null;
+          mod.nexusIgnored = true;
+        } else {
+          const modId = manual || candidate;
+          if (mod.nexus?.modId !== modId) mod.nexus = { modId };
+          delete mod.nexusIgnored;
+        }
+      }
+    });
+  }
+
+  async verifyNexus(id, key, original) {
+    const mod = this.mod(id);
+    let md5 = mod.archiveMd5;
+    if (!md5) {
+      if (!original || !mod.sourceKey || !MOD_ARCHIVE.test(mod.archive)) throw new Error('Select the original mod archive.');
+      this.progress('Checking the original archive…');
+      const digest = await fingerprint(original);
+      if (mod.sourceKey !== 'archive:' + digest.sha256) throw new Error('This archive differs from the one you imported.');
+      md5 = digest.md5;
+    }
+    const match = await nexus.matchArchive(key, md5);
+    if (mod.nexus && mod.nexus.modId !== match.modId) {
+      throw new Error('This archive matches Nexus #' + match.modId + '. Your existing link was kept. Unlink it first to switch.');
+    }
+    const existing = this.nexusMod(match);
+    if (existing && existing.id !== id) throw new Error('This Nexus file is already linked to ' + existing.name + '.');
+    await this.update(state => {
+      const item = state.mods.find(item => item.id === id);
+      item.nexus = match;
+      item.archiveMd5 = md5;
+      delete item.nexusIgnored;
+    });
   }
 
   async matchingContents(mod, staged) {
@@ -239,13 +302,18 @@ class Manager {
     return null;
   }
 
-  async rememberDuplicate(existing, { sourceKey, contentHash, nexus }) {
-    if ((!existing.sourceKey && sourceKey) || (!existing.contentHash && contentHash) || (!existing.nexus && nexus)) {
+  async rememberDuplicate(existing, { sourceKey, contentHash, archiveMd5, nexus }) {
+    const sameArchive = !existing.sourceKey || existing.sourceKey === sourceKey;
+    const attach = nexus && !existing.nexusIgnored && (!existing.nexus ||
+      (!existing.nexus.fileId && existing.nexus.modId === nexus.modId));
+    if ((!existing.sourceKey && sourceKey) || (!existing.contentHash && contentHash) ||
+        (!existing.archiveMd5 && archiveMd5 && sameArchive) || attach) {
       await this.update(state => {
         const saved = state.mods.find(item => item.id === existing.id);
         saved.sourceKey ??= sourceKey;
         saved.contentHash ??= contentHash;
-        saved.nexus ??= nexus ?? null;
+        if (archiveMd5 && sameArchive) saved.archiveMd5 ??= archiveMd5;
+        if (attach) saved.nexus = nexus;
       });
     }
     return duplicateImport(existing);
@@ -352,6 +420,7 @@ class Manager {
 
     let sourceInfo;
     let sourceKey;
+    let archiveMd5;
     if (!folder) {
       sourceInfo = await fs.stat(source);
       if (!sourceInfo.isFile()) throw new Error('Choose a regular mod file.');
@@ -359,9 +428,11 @@ class Manager {
       if (looseVisual && sourceInfo.size > reshade.INI_LIMIT) throw new Error('Choose a ReShade INI under 1 MB.');
       if (looseCsv && sourceInfo.size > 64 * 1024 ** 2) throw new Error('CSV patches must be 64 MB or smaller.');
       this.progress('Checking ' + archive + '…');
-      sourceKey = importKind({ archive, looseCsv, appearancePreset }) + ':' + await hashFile(source);
+      const digest = MOD_ARCHIVE.test(archive) ? await fingerprint(source) : { sha256: await hashFile(source) };
+      archiveMd5 = digest.md5;
+      sourceKey = importKind({ archive, looseCsv, appearancePreset }) + ':' + digest.sha256;
       const existing = this.state.mods.find(mod => mod.sourceKey === sourceKey);
-      if (existing) return this.rememberDuplicate(existing, { nexus: metadata.nexus });
+      if (existing) return this.rememberDuplicate(existing, { sourceKey, archiveMd5, nexus: metadata.nexus });
     }
     this.progress('Importing ' + archive + '…');
     const modId = id();
@@ -428,6 +499,8 @@ class Manager {
       }
       mod.warnings = warnings;
       mod.sourceKey = sourceKey;
+      if (folder) mod.importedFolder = true;
+      if (archiveMd5) mod.archiveMd5 = archiveMd5;
       this.progress('Checking library for duplicates…');
       const existing = await this.matchingContents(mod, scratch);
       if (existing) return await this.rememberDuplicate(existing, mod);
@@ -440,7 +513,8 @@ class Manager {
           profile.mods.push(modEntry(mod));
         }
       });
-      return { name: mod.name, warnings, sliderGuide: Boolean(mod.sliderSheets), appearancePreset, reshadePreset: Boolean(visualPresets.length) };
+      return { name: mod.name, warnings, sliderGuide: Boolean(mod.sliderSheets), appearancePreset,
+        reshadePreset: Boolean(visualPresets.length), nexusSuggestion: nexus.suggestion(mod) };
     } catch (error) {
       if (moved) await fs.rm(this.modRoot(modId), { recursive: true, force: true });
       throw error;
