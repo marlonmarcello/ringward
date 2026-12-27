@@ -15,8 +15,18 @@ function parseMod(value) {
   if (ID.test(text)) return text;
   const url = URL.parse(text);
   const match = url?.pathname.match(/^\/(?:games\/)?eldenring\/mods\/([1-9][0-9]{0,14})\/?$/);
-  if (url?.origin !== 'https://www.nexusmods.com' || !match) throw new Error('Enter an Elden Ring mod URL or Nexus mod ID.');
+  if (!match || !['https://www.nexusmods.com', 'https://nexusmods.com'].includes(url.origin) || url.username || url.password) {
+    throw new Error('Enter an Elden Ring mod URL or Nexus mod ID.');
+  }
   return match[1];
+}
+
+// Nexus archive names end in -modId-version-uploadTime. A version can span
+// several hyphenated components, and numeric words in titles can mislead us.
+function suggestion(mod) {
+  if (mod.nexus || mod.nexusIgnored || mod.importedFolder) return null;
+  const match = /^.+?-([1-9]\d{0,14})-(?:[a-z0-9._]+-){1,10}1\d{9}(?: \(\d+\))?\.(?:zip|7z|rar)$/i.exec(mod.archive);
+  return match?.[1] ?? null;
 }
 
 function parseNxm(value) {
@@ -65,12 +75,27 @@ async function modDetails(key, input) {
   const route = GAME + '/' + modId;
   const [mod, list] = await Promise.all([api(key, route + '.json'), api(key, route + '/files.json')]);
   return {
-    id: modId, name: mod.name, summary: mod.summary,
+    id: modId, name: mod.name, author: mod.author, summary: mod.summary,
     files: (list.files || []).filter(file => file.category_name !== 'ARCHIVED').map(file => ({
       id: String(file.file_id), name: file.name, archive: file.file_name, version: file.version,
       category: file.category_name || 'File'
     }))
   };
+}
+
+async function matchArchive(key, md5) {
+  if (!/^[a-f0-9]{32}$/.test(md5)) throw new Error('No archive fingerprint available.');
+  const results = await api(key, GAME + '/md5_search/' + md5 + '.json');
+  if (!Array.isArray(results) || results.length !== 1) {
+    throw new Error('No unique file match on Nexus. You can still link the page manually.');
+  }
+  const { mod, file_details: file } = results[0];
+  const modId = String(mod?.mod_id);
+  const fileId = String(file?.file_id);
+  if (!ID.test(modId) || !ID.test(fileId) || (mod.domain_name && mod.domain_name !== 'eldenring')) {
+    throw new Error('Nexus did not return a valid Elden Ring file.');
+  }
+  return { modId, fileId, version: file.version || '', fileName: file.name, name: mod.name, author: mod.author };
 }
 
 async function downloadTo(url, file, maxBytes, progress) {
@@ -127,8 +152,8 @@ async function downloadMod(apiKey, request, target, maxBytes, progress) {
   await downloadTo(url, target, maxBytes, progress);
   return {
     name: file.name || file.file_name.replace(/\.[^.]+$/, ''), archive: file.file_name,
-    nexus: { modId, fileId, version: file.version || '' }
+    nexus: { modId, fileId, version: file.version || '', fileName: file.name }
   };
 }
 
-module.exports = { NEXUS, parseNxm, parseMod, account, modDetails, downloadTo, downloadMod };
+module.exports = { NEXUS, parseNxm, parseMod, suggestion, matchArchive, account, modDetails, downloadTo, downloadMod };

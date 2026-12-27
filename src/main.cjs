@@ -269,6 +269,26 @@ function registerActions() {
     credential = '';
   }, true);
   register('nexus:mod', input => nexus.modDetails(credential, input));
+  register('nexus:suggestions', enabled => {
+    if (typeof enabled !== 'boolean') throw new Error('Choose whether to suggest Nexus links.');
+    return manager.update(state => { state.settings.suggestNexus = enabled; });
+  }, true);
+  register('nexus:edit', (action, ids, input) => manager.editNexus(action, ids, input), true);
+  register('nexus:verify', async id => {
+    if (!credential) throw new Error('Connect your Nexus account in Settings first.');
+    const item = manager.mod(id);
+    let original;
+    if (!item.archiveMd5) {
+      const selection = await dialog.showOpenDialog(window, {
+        title: 'Choose the original archive for ' + item.name,
+        properties: ['openFile'], filters: [{ name: 'Mod archives', extensions: ['zip', '7z', 'rar'] }]
+      });
+      if (selection.canceled) return false;
+      original = selection.filePaths[0];
+    }
+    await manager.verifyNexus(id, credential, original);
+    return true;
+  }, true);
   register('nexus:download', (data, profile) => {
     const request = data.link ? nexus.parseNxm(data.link) : { modId: data.modId, fileId: data.fileId };
     return manager.download(request, credential, profile);
@@ -280,6 +300,7 @@ function registerActions() {
   register('nexus:pending', () => pending.splice(0));
   register('open:external', (key, params) => {
     let url = Object.hasOwn(urls, key) ? urls[key] : '';
+    if (key === 'nexus-page') url = nexus.NEXUS + '/mods/' + nexus.parseMod(params?.modId);
     if (key === 'nexus-file') {
       if (![params.modId, params.fileId].every(value => /^[1-9][0-9]{0,14}$/.test(value))) throw new Error('Invalid Nexus file.');
       url = nexus.NEXUS + '/mods/' + params.modId + '?tab=files&file_id=' + params.fileId + '&nmm=1';

@@ -9,7 +9,7 @@ const channels = new Set([
   'saves:rename', 'saves:delete', 'saves:folder',
   'reshade:install', 'reshade:uninstall', 'reshade:select', 'reshade:me3',
   'game:launch', 'game:log', 'nexus:connect', 'nexus:disconnect', 'nexus:mod', 'nexus:download',
-  'nexus:register', 'nexus:pending', 'open:external', 'open:data',
+  'nexus:register', 'nexus:pending', 'nexus:edit', 'nexus:suggestions', 'nexus:verify', 'open:external', 'open:data',
   'updates:preference', 'updates:check', 'updates:download', 'updates:manual', 'updates:install', 'storage:change'
 ]);
 

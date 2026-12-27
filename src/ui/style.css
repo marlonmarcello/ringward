@@ -146,6 +146,20 @@ th { background: var(--inset); position: sticky; top: 0; }
 .winner-label svg { width: 14px; height: 14px; }
 .review-inputs { margin-top: 14px; }
 .review-inputs summary { cursor: pointer; padding: 8px 0; font-weight: 700; }
+button.nexus-icon { color: var(--gold); vertical-align: middle; padding: 2px 4px; margin: -3px 0 -2px 3px; }
+.nexus-icon svg { width: 14px; height: 14px; }
+.nexus-source { display: grid; gap: 7px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.nexus-source h3 { margin-right: 3px; }
+.nexus-source .inline-form { margin: 0; }
+.nexus-source .actions:empty, #nexus-feedback:empty { display: none; }
+#nexus-feedback, [data-match-details] { color: var(--gold); }
+.nexus-matches { max-height: 50vh; }
+.nexus-matches th:first-child { width: 32px; }
+.nexus-matches td:last-child { width: 150px; }
+.nexus-matches td button { display: flex; }
+.nexus-matches td button.subtle { padding: 3px 0; font-size: 12px; }
+.match-actions { margin-top: 14px; }
+#match-count { margin-right: auto; color: var(--muted); }
 pre { max-height: 380px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #111611; border: 1px solid var(--line); border-radius: 7px; padding: 10px; font: 12px/1.5 Consolas, monospace; }
 dialog { max-width: min(760px, calc(100vw - 40px)); width: 100%; max-height: calc(100vh - 60px); overflow: auto; color: inherit; padding: 0; border: 1px solid #55604f; border-radius: 12px; background: #20271f; box-shadow: 0 20px 65px #000a; }
 dialog:has(.review-table) { max-width: min(1000px, calc(100vw - 40px)); }
