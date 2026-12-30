@@ -9,7 +9,8 @@ const { Manager } = require('../src/manager.cjs');
 const asset = 'parts/Armor.partsbnd.dcx';
 
 async function setup(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ringward-library-'));
+  // Windows runners can expose TEMP through an 8.3 alias. Use the real path for move checks.
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'ringward-library-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const manager = new Manager(path.join(root, 'data'));
   manager.assertClosed = async () => {};
