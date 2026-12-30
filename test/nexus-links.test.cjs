@@ -18,7 +18,8 @@ const matched = id => ({ mod: { mod_id: 8, name: 'REVENANT', domain_name: 'elden
   file_details: { file_id: id, name: 'Variant', version: '1.2' } });
 
 async function library(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ringward-nexus-'));
+  // Windows runners can expose TEMP through an 8.3 alias. Use the real path for move checks.
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'ringward-nexus-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const manager = new Manager(root);
   await manager.init({});
