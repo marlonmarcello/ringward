@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, safeStorage, screen, shell } = require('electron');
 const { writeFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -8,12 +8,12 @@ const { assertNoExternalHooks } = require('./reshade.cjs');
 const { restoreWindowState } = require('./window-state.cjs');
 const { AppUpdates, previewDefault } = require('./app-updates.cjs');
 const { Storage } = require('./storage.cjs');
+const { MOD_ARCHIVE } = require('./archive.cjs');
 const nexus = require('./nexus.cjs');
 
 app.setName('Ringward');
 app.setAppUserModelId('app.ringward.manager');
 const urls = {
-  nexus: nexus.NEXUS + '/mods/',
   apiKey: 'https://www.nexusmods.com/users/myaccount?tab=api%20access',
   eldenSliders: 'https://eldensliders.com/',
   eldenBling: 'https://eldenblingsliders.com/',
@@ -21,7 +21,6 @@ const urls = {
   smithbox: 'https://github.com/vawser/Smithbox/releases/tag/2.2.6',
   reshade: 'https://reshade.me/'
 };
-const protocolArgs = process.defaultApp ? [path.resolve(__dirname, '..')] : [];
 let window;
 let manager;
 let updates;
@@ -29,28 +28,26 @@ let storage;
 let restarting = false;
 let account = null;
 let credential = '';
-let busy = false;
+let credentialError = false;
+let busy;
+let backgroundWrite;
+let lookups = Promise.resolve();
 let steamLaunchUntil = 0;
-const pending = [];
 
 function send(channel, data) {
   if (window && !window.isDestroyed()) window.webContents.send(channel, data);
 }
 
-function queueLinks(argv) {
-  for (const arg of argv) {
-    if (/^nxm:\/\//i.test(arg)) pending.push(arg);
-  }
-  if (pending.length) send('nexus:incoming');
-}
-
-function protocolRegistered() {
-  return app.isDefaultProtocolClient('nxm', process.execPath, protocolArgs);
+async function saveAccount(key, identity) {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('Windows credential encryption is unavailable.');
+  const cipher = await safeStorage.encryptStringAsync(JSON.stringify({ key, account: identity }));
+  await atomicWrite(manager.at('nexus-key.bin'), cipher);
 }
 
 async function getState() {
-  return { ...manager.snapshot(), tools: await manager.toolStatus(), account, protocol: protocolRegistered(),
-    updates: updates.snapshot(), storage: { directory: storage.root, cache: storage.defaultRoot } };
+  return { ...manager.snapshot(), tools: await manager.toolStatus(), account, credentialError,
+    updates: updates.snapshot(), storage: { directory: storage.root,
+      library: manager.at('library'), backups: manager.at('backups') } };
 }
 
 function checkUpdates() {
@@ -64,16 +61,35 @@ function register(name, handler, exclusive = false) {
     }
     if (restarting) throw new Error('Ringward is restarting with the new storage location.');
     if (exclusive && busy) throw new Error('Wait for the current operation to finish.');
-    if (exclusive) busy = true;
+    if (exclusive) busy = Promise.withResolvers();
     try {
+      if (exclusive) await backgroundWrite;
       return await handler(...args);
     } finally {
       if (exclusive) {
-        busy = false;
+        busy.resolve();
+        busy = null;
         send('operation:progress', null);
       }
     }
   });
+}
+
+function identifyImports(imported) {
+  const key = credential;
+  const active = () => !restarting && key === credential && manager.state.settings.autoNexus !== false;
+  const ids = imported.filter(item => item.id).map(item => item.id);
+  if (!key || !active() || !ids.length) return;
+  lookups = lookups.then(() => manager.identifyArchives(ids, key, {
+    active,
+    write: async task => {
+      while (busy) await busy.promise;
+      backgroundWrite = task();
+      try { await backgroundWrite; } finally { backgroundWrite = null; }
+    }
+  })).then(report => {
+    if (active()) send('nexus:identified', report);
+  }).catch(error => send('nexus:identified', { error: error.message }));
 }
 
 async function reveal(file) {
@@ -84,6 +100,12 @@ async function reveal(file) {
 
 function registerActions() {
   const secret = manager.at('nexus-key.bin');
+  const pages = new nexus.PageCache(path.join(storage.defaultRoot, 'nexus-pages'), cover => {
+    const image = nativeImage.createFromDataURL(cover);
+    if (image.isEmpty()) return;
+    const { width, height } = image.getSize();
+    return image.resize(width >= height ? { width: 160 } : { height: 160 }).toDataURL();
+  });
   register('state', getState);
   register('profile:edit', data => manager.editProfile(data), true);
   register('profile:mod', data => manager.profileMod(data), true);
@@ -102,19 +124,50 @@ function registerActions() {
     });
     const imported = [];
     const errors = [];
+    const folders = new Set();
+    for (const file of selection.filePaths) {
+      if (folder || (mode === 'drop' && (await fs.stat(file).catch(() => null))?.isDirectory())) folders.add(file);
+    }
+    const movable = selection.filePaths.filter(file => folders.has(file) || MOD_ARCHIVE.test(file));
+    let move = false;
+    if (movable.length) {
+      const destinations = [
+        movable.length > folders.size && 'Archives move to ' + manager.archives,
+        folders.size && 'Selected folders and all their contents move to ' + manager.at('library', 'mods')
+      ].filter(Boolean);
+      const choice = await dialog.showMessageBox(window, {
+        type: 'question', title: 'Import mods',
+        message: movable.length === 1 ? 'Import ' + path.basename(movable[0]) + '?' : 'Import ' + movable.length + ' items?',
+        detail: destinations.join('\n') + '\n\nRingward verifies the library copy and saves the mod before removing the original. ' +
+          'Duplicates, loose files and failed imports stay in place.' + (folders.size ? '\n\nSelected folders:\n' + [...folders].join('\n') : ''),
+        checkboxLabel: 'Keep a copy in the original location', checkboxChecked: false,
+        buttons: ['Import', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true
+      });
+      if (choice.response !== 0) return;
+      move = choice.checkboxChecked === false;
+    }
     for (const file of selection.filePaths) {
       try {
-        const isFolder = folder || (mode === 'drop' && (await fs.stat(file)).isDirectory());
-        imported.push(await manager.importMod(file, visual ? null : profile, { visualOnly: visual }, isFolder));
+        imported.push(await manager.importMod(file, visual ? null : profile,
+          { visualOnly: visual, moveArchive: move, moveFolder: move }, folders.has(file)));
       } catch (error) {
         errors.push(path.basename(file) + ' — ' + error.message);
       }
     }
+    identifyImports(imported);
     return { imported, errors };
   }, true);
   register('mods:rename', (id, name) => manager.renameMod(id, name), true);
   register('mods:remove', id => manager.removeMod(id), true);
   register('mods:folder', id => reveal(manager.modRoot(manager.mod(id).id)));
+  register('mods:archive', async (id, action) => {
+    const info = await manager.modStorage(id);
+    if (action === 'info') return info;
+    if (!info.archive) throw new Error('Original archive unavailable.');
+    if (action === 'open') return reveal(info.archive);
+    if (action === 'show') return shell.showItemInFolder(info.archive);
+    throw new Error('Unknown archive action.');
+  });
   register('mods:slider-sheet', async (id, index) => reveal(await manager.sliderSheet(id, index)));
   register('mods:appearance-saves', () => manager.appearanceSaves());
   register('mods:apply-appearance', (id, relative) => manager.applyAppearance(id, relative), true);
@@ -136,22 +189,31 @@ function registerActions() {
   }, true);
   register('settings:detect', async () => manager.autodetect(await detect()), true);
   register('settings:skip-logos', value => manager.setSkipLogos(value), true);
-  register('storage:change', async () => {
+  register('storage:change', async (section = null, reset = false) => {
+    if (![null, 'library', 'backups'].includes(section) || (reset && !section)) throw new Error('Unknown storage location.');
+    const label = section === 'library' ? 'mods and original archives' : section === 'backups' ? 'save backups' : 'Ringward data';
     if (updates.active || updates.status === 'ready') throw new Error('Finish the app update before transferring storage.');
     await manager.assertClosed();
     if (Date.now() < steamLaunchUntil) throw new Error('Wait for Elden Ring to finish starting, then close it before transferring storage.');
-    const selected = await dialog.showOpenDialog(window, {
-      title: 'Choose an empty folder for Ringward data',
-      defaultPath: storage.root, properties: ['openDirectory', 'createDirectory']
-    });
-    if (selected.canceled) return;
+    let target;
+    if (reset) {
+      target = path.join(storage.root, section);
+      await fs.mkdir(target, { recursive: true });
+    } else {
+      const selected = await dialog.showOpenDialog(window, {
+        title: 'Choose an empty folder for ' + label,
+        defaultPath: section ? manager.at(section) : storage.root, properties: ['openDirectory', 'createDirectory']
+      });
+      if (selected.canceled) return;
+      target = selected.filePaths[0];
+    }
     manager.progress('Checking the storage location…');
     const protectedFolders = [path.dirname(app.getPath('exe')), manager.state.settings.saves];
     if (manager.state.settings.game) protectedFolders.push(path.dirname(manager.state.settings.game));
-    const plan = await storage.prepare(selected.filePaths[0], protectedFolders);
+    const plan = await storage.prepare(target, protectedFolders, section);
     const size = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(Number(plan.bytes) / 1024 ** 3);
     const decision = await dialog.showMessageBox(window, {
-      type: 'question', title: 'Change storage location', message: 'Transfer Ringward data and restart?',
+      type: 'question', title: 'Change storage location', message: 'Transfer ' + label + ' and restart?',
       detail: 'From ' + plan.source + '\nTo ' + plan.target + '\n\n' + size + ' GB will be copied and verified. ' +
         'Choose whether to keep a safety copy. If unchecked, verified originals will be removed after the new location is active. ' +
         'Changed or locked files will be kept.\n\nA different local drive from Elden Ring is supported. ' +
@@ -255,20 +317,49 @@ function registerActions() {
     }
   });
   register('nexus:connect', async key => {
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows credential encryption is unavailable.');
     const value = String(key).trim();
     if (!value || value.length > 512 || /\s/.test(value)) throw new Error('Enter your personal Nexus Mods API key.');
     const identity = await nexus.account(value);
-    await atomicWrite(secret, safeStorage.encryptString(JSON.stringify({ key: value, account: identity })));
+    await saveAccount(value, identity);
     account = identity;
     credential = value;
+    credentialError = false;
+  }, true);
+  register('nexus:test', async () => {
+    const identity = await nexus.account(credential);
+    await saveAccount(credential, identity);
+    account = identity;
   }, true);
   register('nexus:disconnect', async () => {
     await fs.rm(secret, { force: true });
     account = null;
     credential = '';
+    credentialError = false;
   }, true);
-  register('nexus:mod', input => nexus.modDetails(credential, input));
+  register('nexus:summary', (input, localOnly) => {
+    if (!manager.state.mods.some(item => item.nexus?.modId === input)) return null;
+    return pages.summary(localOnly ? '' : credential, input);
+  });
+  register('nexus:page', async input => {
+    const page = await pages.get(credential, input);
+    return { ...page, row: await pages.summary(credential, input, page) };
+  });
+  register('nexus:scan', async findOriginals => {
+    if (!credential) throw new Error('Connect your Nexus account in Settings first.');
+    let directory;
+    if (findOriginals) {
+      const selection = await dialog.showOpenDialog(window, {
+        title: 'Choose a folder containing original mod archives', properties: ['openDirectory']
+      });
+      if (selection.canceled) return;
+      directory = selection.filePaths[0];
+    }
+    return manager.scanArchives(directory, credential);
+  }, true);
+  register('nexus:auto', enabled => {
+    if (typeof enabled !== 'boolean') throw new Error('Choose whether to identify new archives.');
+    return manager.update(state => { state.settings.autoNexus = enabled; });
+  }, true);
   register('nexus:suggestions', enabled => {
     if (typeof enabled !== 'boolean') throw new Error('Choose whether to suggest Nexus links.');
     return manager.update(state => { state.settings.suggestNexus = enabled; });
@@ -289,22 +380,9 @@ function registerActions() {
     await manager.verifyNexus(id, credential, original);
     return true;
   }, true);
-  register('nexus:download', (data, profile) => {
-    const request = data.link ? nexus.parseNxm(data.link) : { modId: data.modId, fileId: data.fileId };
-    return manager.download(request, credential, profile);
-  }, true);
-  register('nexus:register', () => {
-    if (!app.setAsDefaultProtocolClient('nxm', process.execPath, protocolArgs)) throw new Error('Windows could not register Ringward for Nexus links.');
-    if (!protocolRegistered()) throw new Error('Select Ringward for NXM links in Windows Default Apps.');
-  }, true);
-  register('nexus:pending', () => pending.splice(0));
   register('open:external', (key, params) => {
     let url = Object.hasOwn(urls, key) ? urls[key] : '';
     if (key === 'nexus-page') url = nexus.NEXUS + '/mods/' + nexus.parseMod(params?.modId);
-    if (key === 'nexus-file') {
-      if (![params.modId, params.fileId].every(value => /^[1-9][0-9]{0,14}$/.test(value))) throw new Error('Invalid Nexus file.');
-      url = nexus.NEXUS + '/mods/' + params.modId + '?tab=files&file_id=' + params.fileId + '&nmm=1';
-    }
     if (!url) throw new Error('Unknown external link.');
     return shell.openExternal(url);
   });
@@ -341,11 +419,9 @@ async function loadStorage() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  queueLinks(process.argv);
-  app.on('second-instance', (_event, argv) => {
+  app.on('second-instance', () => {
     if (window?.isMinimized()) window.restore();
     window?.focus();
-    queueLinks(argv);
   });
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
@@ -364,10 +440,13 @@ if (!app.requestSingleInstanceLock()) {
     });
     await updates.init();
     try {
-      const stored = JSON.parse(safeStorage.decryptString(await fs.readFile(manager.at('nexus-key.bin'))));
+      const decoded = await safeStorage.decryptStringAsync(await fs.readFile(manager.at('nexus-key.bin')));
+      const stored = JSON.parse(decoded.result);
+      if (typeof stored.key !== 'string' || !stored.key || !stored.account?.name) throw new Error('Invalid Nexus credential.');
+      if (decoded.shouldReEncrypt) await saveAccount(stored.key, stored.account);
       credential = stored.key;
       account = stored.account;
-    } catch {}
+    } catch (error) { credentialError = error.code !== 'ENOENT'; }
     manager.onLaunchEnd = code => send('game:ended', code);
     registerActions();
     const windowStateFile = path.join(root, 'window-state.json');

@@ -22,7 +22,7 @@
 | **Character presets** | Paste or import JSON from **Elden Sliders** and **Elden Bling Sliders**. Add, replace, or remove entries in the selected save’s in-game Favorites. Ringward backs up the save before each edit. |
 | **Save backups** | Keep an isolated save per profile, take manual or automatic snapshots, and restore an earlier snapshot while preserving all current saves. Rename, delete, or open a snapshot from its Manage menu. |
 | **ReShade** | Install the standard runtime and managed shader collections, then import a preset archive or INI. Presets are independent of gameplay profiles. Tutorial progress, overlay settings, and saved preset edits carry over between launches. |
-| **Nexus Mods** | Look up mod files and import supported downloads through the Nexus API or `nxm://` links. The personal API key integration is available for testing in this development preview. |
+| **Nexus Mods** | Import a manual download and link it to its Nexus page. An optional API key enables checksum matching, thumbnails and cached mod details. |
 
 ## Getting started
 
@@ -32,12 +32,29 @@
 
    Both builds are unsigned and use the same Ringward app data folder for settings, mods, and backups.
 2. In **Settings → Game & loader**, confirm the Steam copy of Elden Ring. If ME3 is missing, choose **Install ME3** or point Ringward at an existing `me3.exe`.
-3. Drop a mod archive or folder onto **Loadout**. Use **Manage** to choose an alternate asset root, configure DLLs, or select CSV patches. Mods farther down the load order have higher priority.
+3. For Nexus mods, choose **Manual download** in your browser. Drop a mod archive or folder onto **Loadout**. Click the row and choose **Manage** to select an asset folder, configure DLLs, or select CSV patches. Mods farther down the load order have higher priority.
 4. For mods with regulation edits, install **Smithbox** in Settings and select **Review & build**. Then choose **Launch offline** to start with your loadout.
 
 For a standard Steam launch, choose **Vanilla** and unselect any active ReShade preset. **Settings → Game options → Startup logos** controls the logos for ME3 launches.
 
-Choose **Settings → Storage → Change location** to transfer Ringward data into an empty local folder. Ringward verifies the copy, updates its managed tool paths, and restarts. The confirmation lets you keep a safety copy (selected by default) or remove verified original files after switching locations. Changed or locked originals are kept. Mods, profiles, settings, ReShade data, backups, and managed tools use the new folder. App caches, update downloads, and the small `storage-location.json` file stay in `%APPDATA%\Ringward`.
+## Storage and archive imports
+
+**Settings → Storage** lets you move the data folder, mods and ReShade packs, or save backups independently. Choose an empty local folder. Ringward verifies the transfer and restarts. You can keep a safety copy (selected by default) or remove verified originals. Changed or locked originals are kept. Custom locations stay in place when you move the data folder. **Use default** requires an empty destination, so move any previous safety copy aside first. App caches, update downloads, and `storage-location.json` stay in `%APPDATA%\Ringward`.
+
+The library is the single folder shown under **Mods & ReShade packs**. By default it lives in `library` under application data. Ringward organizes it into two subfolders.
+
+- **`archives/`** stores original ZIP, RAR and 7z downloads.
+- **`mods/`** holds extracted mods and imported folders under readable lowercase names. Mods with the same name get separate folders, such as `armor` and `armor (2)`. Names inside each mod keep their original case.
+
+Close Elden Ring before the first launch after upgrading. Ringward reorganizes existing mod folders automatically, keeping profile assignments and load order. Update any absolute paths you set in external tools or mod configs.
+
+Confirming an import moves archives and folders after Ringward verifies the copy and saves the mod. Select **Keep a copy in the original location** to leave the source in place. Duplicates, failed imports and loose files stay at their source.
+
+Click any mod row to see **In your library** and the actions along the bottom. **Open folder** opens the extracted files. When the original archive is available, **Open archive** uses the default Windows app and **Show in Explorer** selects the archive. Import the same archive again to restore a missing copy without adding another mod. Older imports without a fingerprint require matching extracted contents.
+
+The trash icon in **Loadout** removes a mod from the current profile after confirmation. To remove the extracted files and all profile entries, open the mod in **Mod library** and choose **Delete from library**. Ringward keeps the original archive.
+
+Connected accounts load Nexus titles and thumbnails in the background. Multiple variants can share a page and retain their individual file labels. Renaming a mod overrides its Nexus title. Choose **Use Nexus name** and save to undo a custom name.
 
 The data folder can be on a different local drive from Elden Ring. Prefer a short path on a local SSD with enough room for launch files and backups, and keep the drive available while playing. Network storage is unsupported by ME3. Cloud sync and offline files can interrupt loading. Individual DLL mods may have additional location requirements, and custom absolute paths inside mod configs may need updating after a transfer. [ME3 profile guidance](https://github.com/garyttierney/me3/blob/main/docs/user-guide/creating-mod-profiles.md)
 
@@ -55,8 +72,8 @@ A Smithbox CSV applies after that mod’s own binary regulation. Ringward identi
 | --- | --- | --- |
 | <img src="src/ui/assets/character-preset.png" width="310" alt="Import character JSON and manage in-game Favorites"> | <img src="src/ui/assets/reshade-preset.png" width="310" alt="ReShade setup and preset selection"> | <img src="src/ui/assets/save-backup.png" width="310" alt="Save backup history with restore controls"> |
 
-- **Nexus links.** Open **Mod library → Find Nexus matches** to review archive names and confirm or dismiss suggestions in batches. **Manage** lets you paste an Elden Ring Nexus URL or mod ID, change a link, or unlink it across profiles. The arrow beside a linked item opens its page. Turn automatic suggestions off in **Settings → Nexus account**. Page links work without a Nexus account.
-- **File verification.** Direct Nexus downloads retain their file IDs. With a connected account, **Check details** looks up the page and **Verify archive** sends the original archive fingerprint to Nexus. A unique match links that exact file. Older imports may need the original archive or a repeat import to obtain the fingerprint. Confirming a page alone never marks a particular file as installed, so variants like Grim and Lush can share a page.
+- **Nexus links.** Open **Mod library → Find Nexus matches** to review filename suggestions in batches. **Manage** lets you correct a link, paste a Nexus URL or mod ID, or unlink an item across profiles. **Nexus page** opens the linked page in your browser. Connecting an account adds Nexus information to the mod details, including the installed file version when verified. Previously viewed details are cached locally for offline use.
+- **File verification.** **Settings → Nexus Mods** lets you connect, test, replace or remove an optional Windows-encrypted key. Connected accounts check new archives in the background by default. Ringward sends the archive’s MD5 checksum for matching and keeps the file local. Turn off **Identify new archives** for manual checks only. **Identify existing mods** checks saved fingerprints and can also find originals. Only a unique match verifies an exact Nexus file. Variants such as Grim and Lush can share a page and keep distinct file versions.
 - **Appearance.** Export JSON from [Elden Sliders](https://eldensliders.com/) or [Elden Bling Sliders](https://eldenblingsliders.com/), then import it under **Presets**. Close the game, select the PC save you play, and add the appearance to Favorites. Image-only slider guides can be viewed from the library and entered by hand.
 - **ReShade.** Open **ReShade**, install the runtime, and select an imported preset. Ringward uses bundled shaders and textures and reports missing effects. **Uninstall ReShade** removes the managed runtime and shader collections while keeping your imported presets.
 - **Saves.** Use **Save backups** for manual snapshots and restores. A restore makes a **Before restore** snapshot of your current saves first. The page can open your main save folder or the backups folder in File Explorer. Use **Profile settings** to control automatic backups and isolated saves.

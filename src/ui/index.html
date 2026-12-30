@@ -13,7 +13,7 @@
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg">
     <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5m-18 4 9 5 9-5"/></symbol>
     <symbol id="box" viewBox="0 0 24 24"><path d="M3 8h18v13H3zM2 3h20v5H2zM9 12h6"/></symbol>
-    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
     <symbol id="save" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 4 8 8 9 4-1 8-4 8-9V6zM8 12l3 3 5-6"/></symbol>
     <symbol id="settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></symbol>
     <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -46,6 +46,11 @@
       <div id="dialog-content"></div>
       <footer><button type="button" data-action="close-dialog">Cancel</button><button id="dialog-submit" class="primary" type="submit">Save</button></footer>
     </form>
+  </dialog>
+  <dialog id="nexus-page" aria-labelledby="nexus-heading">
+    <header><h2 id="nexus-heading"></h2><button type="button" class="icon" data-action="close-page" aria-label="Close"><svg><use href="#cross"/></svg></button></header>
+    <div id="nexus-content" aria-live="polite"></div>
+    <footer id="nexus-footer"></footer>
   </dialog>
 </body>
 </html>

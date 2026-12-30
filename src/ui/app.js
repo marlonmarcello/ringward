@@ -4,15 +4,13 @@ const html = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[c]);
 const icon = name => '<svg aria-hidden="true"><use href="#' + name + '"/></svg>';
-const views = { profile: ['layers', 'Loadout'], library: ['box', 'Mod library'], reshade: ['eye', 'ReShade'], presets: ['star', 'Presets'], nexus: ['globe', 'Nexus Mods'], saves: ['save', 'Save backups'], settings: ['settings', 'Settings'] };
+const views = { profile: ['layers', 'Loadout'], library: ['box', 'Mod library'], reshade: ['eye', 'ReShade'], presets: ['star', 'Presets'], saves: ['save', 'Save backups'], settings: ['settings', 'Settings'] };
 const number = value => new Intl.NumberFormat().format(value);
 let state;
 let view = 'profile';
 let loading = false;
 let toastTimer;
 let modalAction;
-let details;
-let incoming = [];
 let mergeReport;
 const LOADOUT_DRAG = 'application/x-ringward-loadout';
 let draggedRow;
@@ -65,6 +63,7 @@ function toast(message, error = false) {
 async function refresh() {
   state = await app.invoke('state');
   updateState ??= state.updates;
+  void loadNexusRows().catch(() => {});
   render();
 }
 
@@ -118,7 +117,7 @@ function render() {
     html(active.name) + '</strong><div class="loadout-counts">' + summary + '</div></div><div class="actions">' + importZip() +
     button('launch', icon('play') + (state.running ? ' Running' : fullyVanilla() ? ' Launch via Steam' : ' Launch offline'),
       'primary', state.running ? 'disabled' : '') + '</div>';
-  $('content').innerHTML = { profile: loadout, library, reshade: visuals, presets, nexus, saves, settings }[view]();
+  $('content').innerHTML = { profile: loadout, library, reshade: visuals, presets, saves, settings }[view]();
   if ($('update-controls') && $('dialog').open) $('update-controls').innerHTML = updateControls();
   document.body.classList.remove('starting');
   filterMods();
@@ -220,14 +219,87 @@ function modFilters(label) {
 }
 
 function searchText(item) {
-  return html([item.name, item.archive, item.nexus?.modId, item.nexus?.fileId, item.nexus?.name].filter(Boolean).join(' ').toLowerCase());
+  return html([item.name, item.archive, item.nexus?.modId, item.nexus?.fileId, item.nexus?.fileName, nexusName(item)].filter(Boolean).join(' ').toLowerCase());
 }
 
-function nexusIcon(item) {
-  if (!item.nexus) return '';
-  const label = 'Open ' + item.name + ' on Nexus Mods (#' + item.nexus.modId + ')';
-  return button('nexus-page', icon('external'), 'icon nexus-icon', data(item.nexus.modId) +
-    ' title="' + html(label) + '" aria-label="' + html(label) + '"');
+const nexusRows = new Map();
+const requestedRows = new Set();
+let fetchingRows = false;
+let connectedForRows;
+let localRowsOnly = false;
+
+function hasCustomName(item) {
+  if (item.customName !== undefined) return item.customName;
+  // Old library entries didn't record renames. Preserve non-generated labels.
+  const defaults = [item.archive, item.archive?.replace(/\.[^.]+$/, ''), item.nexus?.fileName];
+  if (item.reshadeOnly && item.reshadePresets?.length === 1) {
+    defaults.push(item.reshadePresets[0].file.split('/').pop().replace(/\.ini$/i, '').replaceAll('_', ' '));
+  }
+  return !item.appearancePreset && !defaults.some(name => name?.trim().slice(0, 120) === item.name);
+}
+
+function nexusName(item) {
+  return nexusRows.get(item.nexus?.modId)?.name || item.nexus?.name;
+}
+
+function displayName(item) {
+  return !item.nexus || hasCustomName(item) ? item.name : nexusName(item) || item.name;
+}
+
+function modLabel(item, fallback = item.name) {
+  if (!item.nexus) return button('open-mod', html(fallback), 'mod-title', data(item.id) + ' title="View mod details"');
+  const title = displayName(item);
+  const image = nexusRows.get(item.nexus.modId)?.thumbnail;
+  const variant = (item.reshadePresets?.length > 1 && fallback !== item.name ? fallback : item.nexus.fileName) || (fallback !== item.name ? fallback :
+    (item.importName || item.name).split('-' + item.nexus.modId + '-')[0]);
+  const subtitle = [variant !== title ? variant : '', item.nexus.version && 'v' + item.nexus.version].filter(Boolean).join(' · ');
+  return button('open-mod', (image ? '<img alt="" draggable="false" src="' + html(image) + '">' : '') +
+    '<span>' + html(title) + (subtitle ? '<small>' + html(subtitle) + '</small>' : '') + '</span>',
+    'mod-title linked-mod', data(item.id) + ' data-fallback="' + html(fallback) + '" title="View mod details"');
+}
+
+function updateNexusRow(row) {
+  if (!row) return;
+  nexusRows.set(row.id, row);
+  for (const label of document.querySelectorAll('.linked-mod')) {
+    const item = mod(label.dataset.id);
+    if (item?.nexus?.modId !== row.id) continue;
+    const parent = label.closest('[data-search-text]');
+    if (parent) parent.dataset.searchText = [item.name, item.archive, row.id, item.nexus.fileId,
+      item.nexus.fileName, row.name].filter(Boolean).join(' ').toLowerCase();
+    const focused = document.activeElement === label;
+    const container = label.parentElement;
+    label.outerHTML = modLabel(item, label.dataset.fallback);
+    if (focused) container.querySelector('button').focus({ preventScroll: true });
+  }
+  if (document.querySelector('[data-mod-search]')) filterMods();
+}
+
+async function loadNexusRows() {
+  if (fetchingRows) return;
+  fetchingRows = true;
+  try {
+    while (state) {
+      const connected = Boolean(state.account);
+      if (connected !== connectedForRows) {
+        requestedRows.clear();
+        connectedForRows = connected;
+        localRowsOnly = false;
+      }
+      const id = state.mods.find(item => item.nexus && !requestedRows.has(item.nexus.modId))?.nexus.modId;
+      if (!id) break;
+      requestedRows.add(id);
+      try {
+        const row = await app.invoke('nexus:summary', id, localRowsOnly);
+        if (row && (!nexusRows.has(id) || row.saved > nexusRows.get(id).saved)) updateNexusRow(row);
+      } catch (error) {
+        if (!localRowsOnly && !String(error).includes('HTTP 404')) {
+          localRowsOnly = true;
+          requestedRows.delete(id);
+        }
+      }
+    }
+  } finally { fetchingRows = false; }
 }
 
 function filterMods() {
@@ -286,12 +358,13 @@ function loadout() {
       icon('grip') + '</span><input class="order-position" data-order-position type="number" min="1" max="' + active.mods.length +
       '" value="' + (index + 1) + '" aria-label="Load order position for ' + html(item.name) + '" title="Edit load order position">' +
       '<input type="checkbox" data-toggle="' + entry.id + '" aria-label="Enable ' + html(item.name) + '" ' +
-      (entry.enabled ? 'checked' : '') + '><div class="item"><strong>' + html(item.name) + nexusIcon(item) + '</strong><small>' + summary + '</small></div>' +
+      (entry.enabled ? 'checked' : '') + '><div class="item"><strong>' + modLabel(item) + '</strong><small>' + summary + '</small></div>' +
       (needsSetup ? tag('Setup', 'attn') : item.csvs?.length && !csvCount ? tag('CSV available') : '') +
       (item.warnings?.length ? tag('Import notes', 'attn') : '') + '<div class="actions">' +
       button('move-up', icon('up'), 'icon', attr + ' aria-label="Move up" title="Move up" data-order-edge="' + (index === 0) + '"') +
       button('move-down', icon('down'), 'icon', attr + ' aria-label="Move down" title="Move down" data-order-edge="' + (index === active.mods.length - 1) + '"') +
-      button('mod-setup', 'Manage', '', attr) + '</div></div>';
+      button('mod-detach', icon('trash'), 'icon remove-profile-mod', attr + ' title="Remove from profile" aria-label="Remove ' +
+        html(displayName(item)) + ' from this profile"') + '</div></div>';
   }).join('');
   const empty = '<div class="empty"><h3>This loadout is empty</h3><p>Drop a mod above or add one from your library.</p></div>';
   const merge = report.regulations.length
@@ -332,27 +405,25 @@ function library() {
     const entry = loadoutMods.get(item.id);
     const status = entry ? (entry.enabled ? 'enabled' : 'disabled') : 'unassigned';
     const row = '<div class="row" data-search-text="' + searchText(item) + '" data-mod-status="' + status + '">';
-    const heading = '<div class="item"><strong>' + html(item.name) + nexusIcon(item) + '</strong><small>';
+    const heading = '<div class="item"><strong>' + modLabel(item) + '</strong><small>';
     if (item.reshadeOnly) {
       return row + icon('file') + heading +
         item.reshadePresets.length + ' ReShade preset' + (item.reshadePresets.length === 1 ? '' : 's') + '</small></div>' +
-        button('nav', 'Open ReShade', '', data('reshade')) + button('library-mod', 'Manage', '', attr) + '</div>';
+        button('nav', 'Open ReShade', '', data('reshade')) + '</div>';
     }
     if (item.appearancePreset) {
       return row + icon('file') + heading + 'Elden Sliders JSON · Character appearance</small></div>' + tag('Appearance preset') +
-        button('apply-preset', 'Add to Favorites', '', attr) + button('library-mod', 'Manage', '', attr) + '</div>';
+        button('apply-preset', 'Add to Favorites', '', attr) + '</div>';
     }
     if (item.sliderSheets?.length) {
       return row + icon('file') + heading + 'Character preset · Enter sliders in Elden Ring</small></div>' + tag('Slider guide') +
-        button('view-sliders', 'View sliders', '', attr) + button('library-mod', 'Manage', '', attr) + '</div>';
+        button('view-sliders', 'View sliders', '', attr) + '</div>';
     }
     return row + icon('box') + heading +
       number(item.fileCount) + ' files · ' + item.candidates.length + ' asset folders · ' + item.natives.length + ' DLLs' +
       (item.csvs?.length ? ' · ' + item.csvs.length + ' CSV patches' : '') +
-      (item.nexus?.version ? ' · Nexus ' + html(item.nexus.version) : '') +
       '</small></div>' + (entry ? tag(modStatuses[status], entry.enabled ? 'ok' : '') :
-        active.immutable ? '' : button('mod-add', 'Add to profile', '', attr)) +
-      button('library-mod', 'Manage', '', attr) + '</div>';
+        active.immutable ? '' : button('mod-add', 'Add to profile', '', attr)) + '</div>';
   }).join('');
   const suggestions = state.settings.suggestNexus !== false && state.mods.filter(item => item.nexusSuggestion).length;
   return title('Collection', 'Mod library', 'Manage installed mods and character presets.') + dropzone() +
@@ -378,10 +449,9 @@ function visuals() {
     const description = preset.effects.length
       ? preset.effects.length + ' enabled shader files · ' + file
       : 'ReShade preset · ' + file;
-    return line(html(name) + nexusIcon(item), html(description),
+    return line(modLabel(item, name), html(description),
       button(selected ? 'reshade-off' : 'reshade-select', selected ? 'Unselect' : 'Select', '',
-        data(item.id) + ' data-index="' + index + '" aria-label="' + (selected ? 'Unselect ' : 'Select ') + html(name) + '"') +
-      button('library-mod', 'Manage', 'subtle', data(item.id)));
+        data(item.id) + ' data-index="' + index + '" aria-label="' + (selected ? 'Unselect ' : 'Select ') + html(name) + '"'));
   })).join('');
   const presetSummary = active ? html(visualName()) + ' is selected for the next launch.' : 'ReShade is off for the next launch.';
   return '<div class="stack narrow">' +
@@ -413,9 +483,9 @@ function presets() {
   const entries = savedPresets();
   const selected = selectedPresetSave();
   const available = presetState?.slots.some(slot => slot.status === 'empty');
-  const libraryRows = entries.map(item => '<div class="row">' + icon('file') + '<div class="item"><strong>' + html(item.name) + nexusIcon(item) +
+  const libraryRows = entries.map(item => '<div class="row">' + icon('file') + '<div class="item"><strong>' + modLabel(item) +
     '</strong><small>Appearance JSON</small></div>' + button('preset-add', 'Add Favorite', '', data(item.id) +
-      (!available || state.running ? ' disabled' : '')) + button('library-mod', 'Manage', '', data(item.id)) + '</div>').join('');
+      (!available || state.running ? ' disabled' : '')) + '</div>').join('');
   const libraryPanel = panel('Saved presets', available ? 'Add a preset to the first empty slot in the selected save.'
     : 'Select a save with an empty Favorites slot to add a preset.',
   libraryRows || '<div class="empty"><h3>No JSON presets yet</h3><p>Paste an export or import a .json file to get started.</p></div>');
@@ -453,30 +523,6 @@ function presets() {
       body(savePanel) + rows, button('favorites-refresh', 'Refresh', 'subtle')) + '</div>';
 }
 
-function nexus() {
-  const account = state.account;
-  const list = details ? panel(html(details.name), html(details.summary), details.files.map(file => {
-    const installed = state.mods.some(item => item.nexus?.modId === details.id && item.nexus?.fileId === file.id);
-    const archive = /\.(zip|7z|rar|csv|ini)$/i.test(file.archive || '');
-    const action = installed ? tag('Installed', 'ok') : archive
-      ? button(account?.premium ? 'nexus-direct' : 'nexus-browser', account?.premium ? 'Download' : 'Get on Nexus', '', data(file.id))
-      : tag('Extract and import folder');
-    return '<div class="row">' + icon('file') + '<div class="item"><strong>' + html(file.name) + '</strong><small>' +
-      html(file.category) + ' · ' + html(file.version) + ' · ' + html(file.archive) + '</small></div>' + action + '</div>';
-  }).join('') || '<div class="empty">No files returned.</div>') : '';
-  return '<div class="stack narrow">' + title('Downloads', 'Nexus Mods',
-    'Browse Elden Ring mods on Nexus or look up a mod here and pick the file you want.') +
-    (account ? '' : '<div class="callout">Connect your Nexus account to download directly into the library. ' +
-      button('nav', 'Open settings', 'text', data('settings')) + '</div>') +
-    (incoming.length ? '<div class="callout">A Nexus download is waiting. ' + button('nxm-incoming', 'Review download', 'text') + '</div>' : '') +
-    panel('Find a mod', 'Paste a Nexus Mods link or enter its mod ID.', body(
-      '<form class="inline-form" id="nexus-lookup"><input name="query" required placeholder="Nexus mod URL or ID" aria-label="Nexus mod URL or ID"><button type="submit">Find files</button></form>'
-    ), button('open-external', 'Browse Nexus ' + icon('arrow'), 'subtle', data('nexus'))) + list +
-    panel('Download link', 'Paste an nxm:// link from the Nexus download page.', body(
-      '<form class="inline-form" id="nexus-link"><input name="link" type="password" required placeholder="nxm://eldenring/mods/…" aria-label="Nexus download link"><button class="primary" type="submit">Import</button></form>'
-    )) + '</div>';
-}
-
 function saves() {
   const rows = state.backups.map(item => {
     const owner = state.profiles.find(p => p.id === item.profile);
@@ -505,18 +551,23 @@ function manageBackup(id) {
 
 function settings() {
   const paths = state.settings;
+  const location = (key, label) => line(label, html(state.storage[key]),
+    '<div class="actions">' + button('open-data', 'Open folder', 'subtle', data(key)) +
+    (state.locations?.[key] ? button('storage-reset', 'Use default', 'subtle', data(key)) : '') +
+    button('storage-change', 'Change location', '', data(key)) + '</div>');
   const pathLine = (field, label, empty, secondary = '') => line(label, html(paths[field] || empty),
     button('choose-path', paths[field] ? 'Change' : 'Choose', '', data(field)) + secondary);
   const logoOptions = [[null, 'Use ME3 setting'], [true, 'Skip logos'], [false, 'Show logos']].map(([value, label]) =>
     '<option value="' + value + '"' + ((paths.skipLogos ?? null) === value ? ' selected' : '') + '>' + label + '</option>').join('');
   return '<div class="stack narrow">' + title('Preferences', 'Settings', 'Connect the game, its loader, and the tools used by your profiles.') +
-    panel('Storage', 'Mods, ReShade packs and settings, profiles, backups, and managed tools.', body(
-      line('Data folder', html(state.storage.directory), button('open-data', 'Open folder', '', data('storage')) +
+    panel('Storage', 'Mods and backups follow application data unless you choose separate locations.', body(
+      line('Application data', html(state.storage.directory) + '<br>Profiles, settings, tools and generated files.', button('open-data', 'Open folder', '', data('storage')) +
         button('storage-change', 'Change location')) +
+      location('library', 'Mods & ReShade packs') +
+      location('backups', 'Save backups') +
+      '<p class="muted">Inside the library, <b>archives</b> holds original downloads and <b>mods</b> holds extracted files and imported folders. Imports move archives and folders by default.</p>' +
       '<p class="muted">A different local folder or drive from Elden Ring is supported. Use a short path, keep the drive connected, and leave room for launch files and backups. ' +
-      'Avoid network and cloud-synced folders. Native DLL mods can have their own location requirements, and custom absolute paths inside mod configs may need updating after a transfer.</p>' +
-      '<p class="muted">Changing location copies and verifies your data, then restarts Ringward. Choose whether to keep a safety copy or remove verified original files. ' +
-      'A small location record, app caches, and update downloads stay in ' + html(state.storage.cache) + '.</p>'
+      'Avoid network and cloud-synced folders.</p>'
     )) +
     panel('Game & loader', 'Steam and ME3 paths are detected on first run.', body(
       pathLine('game', 'Elden Ring', 'Choose eldenring.exe') +
@@ -526,7 +577,7 @@ function settings() {
       pathLine('saves', 'Save folder', 'Choose the EldenRing folder that contains Steam account folders')
     ), button('detect', 'Auto-detect', 'subtle')) +
     panel('Game options', '', body(
-      line('Startup logos', 'Applies to all ME3 launches. Steam launches use the game’s usual startup.',
+      line('Startup logos', 'Skip the intro logos when launching Elden Ring.',
         '<select aria-label="Startup logos" data-skip-logos>' + logoOptions + '</select>')
     )) +
     panel('Smithbox', 'Used to compare, merge, and build regulation.bin for the installed game version.', body(
@@ -538,13 +589,18 @@ function settings() {
         button('nav', 'Open ReShade', '', data('reshade')))
     )) +
     panel('App updates', '', '<div class="panel-body" id="update-settings">' + updateSettings() + '</div>') +
-    panel('Nexus account', 'Personal API key for this development build. Windows encrypts the saved credential.', body(
+    panel('Nexus Mods', 'Optional. Windows encrypts your personal API key. Local imports and manual links work without it.', body(
+      (state.credentialError ? '<p class="callout">Windows could not unlock your saved Nexus key. Reconnect or remove the saved key.</p>' : '') +
+      line(state.account ? html(state.account.name) : 'Account', state.account ? (state.account.premium ? 'Premium' : 'Standard') : 'Disconnected',
+        '<div class="actions">' + (state.account ? button('nexus-test', 'Test connection') : '') +
+        button('nexus-connect', state.account ? 'Replace key' : 'Connect', state.account ? '' : 'primary') +
+        (state.account || state.credentialError ? button('nexus-disconnect', state.account ? 'Disconnect' : 'Remove key', 'subtle') : '') + '</div>') +
+      line('Identify new archives', 'When connected, send the archive checksum to Nexus after import. Your files stay on this computer.',
+        checkbox('autoNexus', 'Enabled', paths.autoNexus !== false)) +
       line('Suggest Nexus links', 'Use archive names to suggest pages in Manage. You can always scan the library manually.',
         checkbox('suggestNexus', 'Enabled', paths.suggestNexus !== false)) +
-      line(state.account ? html(state.account.name) : 'Account', state.account ? (state.account.premium ? 'Premium' : 'Standard') : 'Connect with your personal API key',
-        state.account ? button('nexus-disconnect', 'Disconnect') : button('nexus-connect', 'Connect', 'primary')) +
-      line('Mod Manager Download', 'Handle nxm:// links from your browser. This changes the Windows handler for NXM links.',
-        state.protocol ? tag('Registered', 'ok') : button('nexus-register', 'Register links'))
+      (state.account ? line('Existing mods', 'Check saved fingerprints or find original archives in a downloads folder.',
+        button('nexus-scan', 'Identify existing mods')) : '')
     )) + '</div>';
 }
 
@@ -594,11 +650,11 @@ function setupMod(id) {
         '<label class="field">Smithbox table name<input name="table-' + index + '" value="' + html(table) +
         '" maxlength="100" placeholder="Automatic"></label></details></li>';
     }).join('') + '</ul>' : '';
-  dialog(item.name, '<p class="muted">Choose the files this profile should use.</p>' + importNotes(item) +
+  dialog(displayName(item), '<p class="muted">Choose the files this profile should use.</p>' + importNotes(item) +
     (item.candidates.length ? '<label class="field">Game asset folder<select name="root">' + options + '</select></label>' : '') +
     overlays + natives + csv + '<div class="actions metric">' +
     (item.configs.length ? button('config-list', 'Edit configs', 'subtle', data(id)) : '') +
-    button('mod-folder', 'Open folder', 'subtle', data(id)) + button('mod-detach', 'Remove from profile', 'danger subtle', data(id)) +
+    button('mod-folder', 'Open folder', 'subtle', data(id)) +
     '</div>' + nexusSection(item), 'Save', form => perform(async () => {
     const root = form.has('root') ? item.candidates[Number(form.get('root'))] ?? null : null;
     const dlls = item.natives.filter((_file, index) => form.has('dll-' + index));
@@ -612,12 +668,18 @@ function setupMod(id) {
 
 function libraryMod(id) {
   const item = mod(id);
-  dialog(item.name, importNotes(item) + '<label class="field">Display name<input name="name" required maxlength="120" value="' + html(item.name) +
+  const initial = displayName(item);
+  dialog(initial, importNotes(item) + '<label class="field">Display name<input name="name" required maxlength="120" value="' + html(initial) +
     '"></label><div class="actions metric">' +
+    (item.nexus && hasCustomName(item) ? button('reset-name', 'Use Nexus name', 'subtle', data(id)) : '') +
     (item.sliderSheets?.length ? button('view-sliders', 'View sliders', '', data(id)) : '') +
     (item.configs.length ? button('config-list', 'Edit configs', '', data(id)) : '') +
-    button('mod-folder', 'Open folder', '', data(id)) + button('mod-remove', 'Delete from library', 'danger subtle', data(id)) +
-    '</div>' + nexusSection(item), 'Save', form => perform(() => app.invoke('mods:rename', id, form.get('name'))));
+    button('mod-folder', 'Open folder', '', data(id)) +
+    '</div>' + nexusSection(item), 'Save', form => {
+      const name = form.get('name');
+      if (name !== initial || form.has('resetName')) return perform(() => app.invoke('mods:rename', id,
+        form.get('resetName') === name ? null : name));
+    });
 }
 
 function nexusPageLink(modId) {
@@ -628,7 +690,7 @@ function nexusSection(item) {
   const link = item.nexus;
   const suggestion = state.settings.suggestNexus !== false && item.nexusSuggestion;
   const page = link?.modId || suggestion;
-  const status = link ? (link.fileId ? 'Verified file' : 'Linked page') : suggestion ? 'Suggested' : 'Unlinked';
+  const status = link ? (link.fileId ? 'Verified file' : 'Manually linked') : suggestion ? 'Suggested' : 'Unlinked';
   const info = link?.fileId ? [link.name, link.author && 'by ' + link.author, link.fileName,
     'File #' + link.fileId, link.version && 'v' + link.version].filter(Boolean).map(html).join(' · ') :
     suggestion ? 'Based on the archive name. Check the page before confirming.' :
@@ -640,7 +702,7 @@ function nexusSection(item) {
     (page ? nexusPageLink(page) : '') + '</div><small>' + info + '</small>' +
     '<small class="muted">' + html(item.archive) + '</small><div class="actions">' +
     (suggestion ? button('nexus-confirm', 'Confirm', '', attr) : '') +
-    (page && state.account ? button('nexus-details', 'Check details', 'subtle', data(page)) : '') +
+    (page && state.account ? button('nexus-details', 'View details', 'subtle', attr) : '') +
     (canVerify ? button('nexus-verify', item.verification === 'choose' ? 'Verify original archive…' : 'Verify archive', '', attr) : '') +
     (page ? button('nexus-change', 'Change', 'subtle') : '') +
     (link ? button('nexus-unlink', 'Unlink', 'subtle danger', attr) :
@@ -649,19 +711,21 @@ function nexusSection(item) {
     '<input id="nexus-input" placeholder="Elden Ring Nexus URL or mod ID" aria-label="Elden Ring Nexus URL or mod ID">' +
     button('nexus-link-page', 'Link page', '', attr) + '</div>' +
     '<small id="nexus-feedback" role="status"></small><small class="muted">Link changes save immediately.' +
+    (canVerify && item.verification === 'choose' ? ' Choosing an original also saves a copy in the archives folder.' : '') +
     (canVerify ? ' Verification sends only the archive fingerprint to Nexus and links a unique match.' : '') + '</small></section>';
 }
 
 function reviewNexus() {
   const candidates = state.mods.filter(item => item.nexusSuggestion);
+  const scan = state.account ? '<p>' + button('nexus-scan', 'Identify existing mods') + '</p>' : '';
   if (!candidates.length) return dialog('Find Nexus matches',
-    '<p>No new suggestions. Use Manage on any library item to link an Elden Ring Nexus URL or mod ID.</p>');
+    scan + '<p>No new suggestions. Use Manage on any library item to link an Elden Ring Nexus URL or mod ID.</p>');
   const rows = candidates.map(item => '<tr><td><input type="checkbox" data-match value="' + html(item.id) +
     '" aria-label="Select ' + html(item.name) + '"></td><td><strong>' + html(item.name) + '</strong>' +
-    '<small>' + html(item.archive) + '</small><small data-match-details></small></td><td>' +
-    nexusPageLink(item.nexusSuggestion) + (state.account ? button('nexus-details', 'Check details', 'subtle',
-      data(item.nexusSuggestion)) : '') + '</td></tr>').join('');
-  dialog('Find Nexus matches', '<p>Suggestions come from archive names. Open a page to check it first. ' +
+    '<small>' + html(item.archive) + '</small></td><td>' +
+    nexusPageLink(item.nexusSuggestion) + (state.account ? button('nexus-details', 'View details', 'subtle',
+      data(item.id)) : '') + '</td></tr>').join('');
+  dialog('Find Nexus matches', scan + '<p>Suggestions come from archive names. Open a page to check it first. ' +
     'Confirming links the page across profiles. Dismissed suggestions stay hidden.</p>' +
     '<div class="table-wrap review-table nexus-matches"><table><thead><tr><th><input type="checkbox" id="match-all" aria-label="Select all suggestions"></th>' +
     '<th>Library item and original archive</th><th>Suggested page</th></tr></thead><tbody>' + rows +
@@ -718,22 +782,88 @@ function changeNexus(action, id) {
   });
 }
 
-function checkNexusDetails(page) {
-  return nexusOperation(async feedback => {
-    const details = await app.invoke('nexus:mod', page);
-    if (!feedback.isConnected) return;
-    feedback.textContent = '';
-    const describe = item => {
-      const file = details.files.find(file => item.nexus?.fileId ? file.id === item.nexus.fileId : file.archive === item.archive);
-      return [details.name, details.author && 'by ' + details.author, file ? file.name : 'No matching file listed',
-        file?.version && 'v' + file.version].filter(Boolean).join(' · ');
-    };
-    if ($('nexus-source')) feedback.textContent = describe(mod($('nexus-source').dataset.id));
-    for (const box of document.querySelectorAll('[data-match]')) {
-      const item = mod(box.value);
-      if (item.nexusSuggestion === page) box.closest('tr').querySelector('[data-match-details]').textContent = describe(item);
-    }
-  });
+const fileError = error => error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
+
+const fileButton = (id, operation, label) => button('mod-file', label, '',
+  data(id) + ' data-operation="' + operation + '"');
+
+async function loadArchiveActions(id, actions) {
+  try {
+    const info = await app.invoke('mods:archive', id, 'info');
+    if (actions.isConnected) actions.innerHTML = info.archive ?
+      fileButton(id, 'open', 'Open archive') + fileButton(id, 'show', 'Show in Explorer') : '';
+  } catch {
+    actions.replaceChildren();
+  }
+}
+
+async function modFileAction(id, operation) {
+  const feedback = $('file-feedback');
+  const actions = $('archive-actions');
+  loading = true;
+  feedback.textContent = '';
+  try {
+    if (operation === 'folder') await app.invoke('mods:folder', id);
+    else await app.invoke('mods:archive', id, operation);
+  } catch (error) {
+    feedback.textContent = fileError(error);
+    if (actions.isConnected) await loadArchiveActions(id, actions);
+  } finally {
+    loading = false;
+  }
+}
+
+async function showModDetails(id, preview = false) {
+  const item = mod(id);
+  const link = item.nexus;
+  const page = link?.modId || (preview && item.nexusSuggestion);
+  const popup = $('nexus-page');
+  const remote = page && state.account;
+  const status = link?.fileId ? 'Verified file' : link ? 'Manually linked' : preview ? 'Suggested page' : 'Not linked';
+  popup.classList.toggle('local-only', !remote);
+  $('nexus-heading').textContent = displayName(item);
+  $('nexus-footer').innerHTML = (view === 'library' && !preview ?
+    button('mod-remove', icon('trash') + ' Delete from library', 'danger subtle', data(id)) : '') +
+    (preview ? '' : '<span id="archive-actions"></span>' + fileButton(id, 'folder', 'Open folder')) +
+    (preview && $('nexus-source') ? button('edit-page', 'Edit link', 'subtle', data(id)) : '') +
+    (page ? button('nexus-page', 'Nexus page ' + icon('external'), '', data(page)) : '') +
+    (preview ? button('close-page', 'Back', 'primary') :
+      button('manage-mod', icon('settings') + ' Manage', 'primary', data(id) + (view === 'profile' ? ' data-loadout="true"' : '')));
+  const fact = (name, value) => value ? '<dt>' + name + '</dt><dd>' + html(value) + '</dd>' : '';
+  const localFacts = '<p class="eyebrow">In your library</p><dl>' +
+    fact('Imported from', item.originalArchive || item.archive || link?.fileName) +
+    fact('Mod folder', item.directory) +
+    fact('Installed files', number(item.fileCount)) + fact('Installed version', link?.version) +
+    fact('Nexus link', status + (page ? ' · #' + page : '')) + '</dl>';
+  $('nexus-content').innerHTML = '<div id="mod-details"><div class="nexus-facts">' + localFacts + '</div>' +
+    (remote ? '<p id="nexus-loading" class="muted">Loading Nexus details…</p>' : '') +
+    '</div><small id="file-feedback" role="status"></small>';
+  $('nexus-content').scrollTop = 0;
+  popup.showModal();
+  if (!preview && item.originalArchive) void loadArchiveActions(id, $('archive-actions'));
+  if (!remote) return;
+  const content = $('mod-details');
+  try {
+    const info = await app.invoke('nexus:page', page);
+    updateNexusRow(info.row);
+    if (!content.isConnected || !popup.open) return;
+    $('nexus-heading').textContent = preview || !hasCustomName(item) ? info.name : item.name;
+    const count = value => Number.isFinite(value) ? number(value) : '';
+    content.innerHTML = (info.stale ? '<p class="callout">Nexus unavailable. Showing saved details from ' +
+      html(new Date(info.saved).toLocaleString()) + '.</p>' : '') +
+      '<div class="nexus-layout"><div class="nexus-facts">' +
+      (info.cover ? '<img src="' + html(info.cover) + '" alt="">' : '') +
+      '<p class="eyebrow">Nexus Mods · #' + html(page) + '</p><dl>' +
+      fact('Author', info.author) + fact('Category', info.category) +
+      fact('Page version', info.version) + fact('Updated', info.updated && new Date(info.updated).toLocaleDateString()) +
+      fact('Downloads', count(info.downloads)) + fact('Endorsements', count(info.endorsements)) +
+      '</dl>' + localFacts + '</div>' +
+      '<div><p class="nexus-summary">' + html(info.summary) + '</p><h3>Description</h3>' +
+      '<div class="nexus-copy">' + html(info.description || 'No description provided.') + '</div></div></div>';
+    content.scrollTop = 0;
+  } catch (error) {
+    if (content.isConnected) $('nexus-loading').textContent = fileError(error);
+  }
 }
 
 function viewSliders(id) {
@@ -916,7 +1046,8 @@ function importResult(result) {
   if (!result) return;
   const imported = result.imported.filter(item => !item.duplicate);
   const duplicates = result.imported.filter(item => item.duplicate)
-    .map(item => '“' + item.name + '” is already in the Mod library.');
+    .map(item => '“' + item.name + '” is already in the Mod library.' +
+      (item.archiveRestored ? ' Restored the original archive.' : ''));
   const warnings = imported.flatMap(item => item.warnings.map(message => item.name + ' — ' + message));
   const guides = imported.filter(item => item.sliderGuide);
   const presetImports = imported.filter(item => item.appearancePreset);
@@ -936,29 +1067,11 @@ function importResult(result) {
     listFilters.library = { query: '', status: 'all' };
     navigate('library');
   }
-  const suggested = state.settings.suggestNexus !== false && imported.some(item => item.nexusSuggestion);
+  const suggested = state.settings.suggestNexus !== false && (!state.account || state.settings.autoNexus === false) &&
+    imported.some(item => item.nexusSuggestion);
   const messages = [...result.errors, ...warnings, ...duplicates, summary, guideSummary, presetSummary, visualSummary,
     suggested && 'Review suggested Nexus links in Mod library → Find Nexus matches.'].filter(Boolean);
   if (messages.length) toast(messages.join('\n'), result.errors.length > 0 || warnings.length > 0);
-}
-
-async function downloadNexus(request) {
-  if (!state.account) {
-    if (request.link) incoming.unshift(request.link);
-    navigate('settings');
-    toast('Connect your Nexus account to import this download.', true);
-    return;
-  }
-  const item = await perform(() => app.invoke('nexus:download', request, state.active));
-  if (item) importResult({ imported: [item], errors: [] });
-}
-
-async function getIncoming() {
-  const links = await app.invoke('nexus:pending');
-  if (!links.length) return;
-  incoming.push(...links);
-  navigate('nexus');
-  toast('Nexus download received. Review it in Nexus Mods.');
 }
 
 const actions = {
@@ -1010,9 +1123,19 @@ const actions = {
   'mod-add': id => profileAction('add', id),
   'move-up': id => profileAction('move', id, { direction: -1 }),
   'move-down': id => profileAction('move', id, { direction: 1 }),
-  'mod-detach': id => { $('dialog').close(); return profileAction('detach', id); },
-  'mod-setup': setupMod,
-  'library-mod': libraryMod,
+  'mod-detach': id => {
+    const active = profile();
+    confirm('Remove from profile?', 'Remove “' + displayName(mod(id)) + '” from “' + active.name +
+      '”? Your library files, original archive and other profiles will stay unchanged.', 'Remove from profile', async () => {
+      await app.invoke('profile:mod', { action: 'detach', profile: active.id, modId: id });
+      mergeReport = null;
+    }, 'Removed from ' + active.name + '.');
+  },
+  'manage-mod': (id, target) => {
+    $('nexus-page').close();
+    if (target.dataset.loadout) setupMod(id);
+    else libraryMod(id);
+  },
   'mod-folder': id => perform(() => app.invoke('mods:folder', id)),
   'view-sliders': viewSliders,
   'apply-preset': applyPreset,
@@ -1020,11 +1143,27 @@ const actions = {
   'preset-add': addPresetFavorite,
   'favorite-replace': id => editPresetFavorite(id, false),
   'favorite-remove': id => editPresetFavorite(id, true),
-  'mod-remove': id => confirm('Delete from library', 'Delete ' + mod(id).name + ' from Ringward and remove it from all profiles?',
-    'Delete mod', () => app.invoke('mods:remove', id), 'Mod deleted from Ringward.'),
+  'reset-name': id => {
+    const input = $('dialog-form').elements.name;
+    input.value = nexusName(mod(id)) || mod(id).importName || mod(id).name;
+    const reset = document.createElement('input');
+    reset.type = 'hidden';
+    reset.name = 'resetName';
+    reset.value = input.value;
+    input.after(reset);
+    $('dialog-form').querySelector('[data-action="reset-name"]').hidden = true;
+  },
+  'mod-file': (id, target) => modFileAction(id, target.dataset.operation),
+  'mod-remove': id => {
+    $('nexus-page').close();
+    confirm('Delete from library?', 'Delete the extracted files for “' + displayName(mod(id)) + '” and remove it from all profiles?' +
+      (mod(id).originalArchive ? ' The original archive will stay in your archives folder.' : ''),
+      'Delete mod', () => app.invoke('mods:remove', id), 'Mod deleted from Ringward.');
+  },
   'config-list': configList,
   'choose-path': id => perform(() => app.invoke('settings:pick', id)),
-  'storage-change': () => perform(() => app.invoke('storage:change'), undefined, false),
+  'storage-change': key => perform(() => app.invoke('storage:change', key || null), undefined, false),
+  'storage-reset': key => perform(() => app.invoke('storage:change', key, true), undefined, false),
   detect: () => perform(() => app.invoke('settings:detect'), 'Detection complete.'),
   'me3-version': () => perform(() => app.invoke('settings:me3-version'), version => 'Installed ME3 version ' + version + '.'),
   'install-smithbox': () => perform(() => app.invoke('settings:smithbox'), 'Smithbox 2.2.6 is ready.'),
@@ -1057,16 +1196,36 @@ const actions = {
     const log = await perform(() => app.invoke('game:log'));
     if (log !== undefined) dialog('ME3 launch log', log ? '<pre>' + html(log) + '</pre>' : '<p>No launch output yet.</p>');
   },
-  'nexus-connect': () => dialog('Connect Nexus Mods',
+  'nexus-scan': () => dialog('Identify existing mods',
+    '<p>Send saved archive checksums to Nexus. Only unique file matches are linked. Your corrections and dismissed links are preserved.</p>' +
+    '<p>Choose the folder with original ZIP, RAR or 7z files to copy matching archives into your library. Downloads are kept. Ringward checks this folder only. Older mods without a fingerprint need the original filename and identical contents.</p>' +
+    checkbox('originals', 'Choose a folder with original downloads', state.mods.some(item => item.verification !== 'ready' &&
+      !item.nexus?.fileId && !item.nexusIgnored && !item.importedFolder && /\.(zip|rar|7z)$/i.test(item.archive))),
+    'Identify mods', async form => {
+      const result = await perform(() => app.invoke('nexus:scan', form.has('originals')));
+      if (!result) return;
+      dialog('Nexus identification', '<p>Verified ' + number(result.verified) + ' new file matches. Recovered ' + number(result.recovered) + ' original archives.</p>' +
+        (result.error ? '<p class="callout">Scan interrupted. ' + html(result.error) + '</p>' : '') +
+        (result.skipped.length ? '<p>Needs review</p><pre>' + html(result.skipped.join('\n')) + '</pre>' : ''));
+    }),
+  'nexus-test': () => perform(() => app.invoke('nexus:test'), 'Nexus connection verified.'),
+  'nexus-connect': () => dialog(state.account ? 'Replace Nexus key' : 'Connect Nexus Mods',
     '<p>Copy your personal API key from ' + button('open-external', 'Nexus account settings', 'text', data('apiKey')) +
-    '.</p><label class="field">Personal API key<input name="key" type="password" autocomplete="off" required></label>',
+    '.</p><p>Windows encrypts your key. ' + (state.settings.autoNexus !== false ?
+      'Ringward will check new imports with Nexus using archive checksums. You can disable this in Settings.' :
+      'Automatic identification is off.') + '</p><label class="field">Personal API key<input name="key" type="password" autocomplete="off" required></label>',
     'Connect', form => perform(() => app.invoke('nexus:connect', form.get('key')), 'Nexus account connected.')),
   'nexus-disconnect': () => perform(() => app.invoke('nexus:disconnect'), 'Nexus account disconnected.'),
-  'nexus-register': () => confirm('Handle Nexus download links?', 'Windows will use Ringward for nxm:// links. You can change the handler again in Windows Default Apps.',
-    'Register Ringward', () => app.invoke('nexus:register'), 'Nexus download links registered.'),
   'nexus-page': modId => perform(() => app.invoke('open:external', 'nexus-page', { modId }), undefined, false),
   'nexus-review': reviewNexus,
-  'nexus-details': checkNexusDetails,
+  'open-mod': id => showModDetails(id),
+  'nexus-details': id => showModDetails(id, true),
+  'close-page': () => $('nexus-page').close(),
+  'edit-page': id => {
+    $('nexus-page').close();
+    if (!$('dialog').open) libraryMod(id);
+    actions['nexus-change']();
+  },
   'nexus-change': () => { $('nexus-manual').hidden = false; $('nexus-input').focus(); },
   'nexus-link-page': id => changeNexus('link', id),
   'nexus-confirm': id => changeNexus('confirm', id),
@@ -1075,21 +1234,6 @@ const actions = {
   'nexus-verify': id => changeNexus('verify', id),
   'nexus-bulk-confirm': () => changeNexus('confirm'),
   'nexus-bulk-dismiss': () => changeNexus('dismiss'),
-  'nexus-direct': id => downloadNexus({ modId: details.id, fileId: id }),
-  'nexus-browser': id => perform(() => app.invoke('open:external', 'nexus-file', { modId: details.id, fileId: id })),
-  'nxm-incoming': () => {
-    if (!incoming.length) return;
-    if (!state.account) {
-      navigate('settings');
-      toast('Connect your Nexus account first. Your download is waiting in Nexus Mods.');
-      return;
-    }
-    dialog('Import Nexus download', '<p>Download this file into Ringward and add it to <strong>' + html(profile().name) + '</strong>?</p>',
-      'Download', async () => {
-        const link = incoming.shift();
-        await downloadNexus({ link });
-      });
-  },
   'close-dialog': () => $('dialog').close()
 };
 
@@ -1112,8 +1256,12 @@ function commitLoadoutPosition(input) {
 
 document.addEventListener('click', event => {
   const target = event.target.closest('button[data-action]');
-  if (!target || loading) return;
-  actions[target.dataset.action]?.(target.dataset.id, target);
+  if (loading) return;
+  if (target) return actions[target.dataset.action]?.(target.dataset.id, target);
+  if (event.target.closest('button, input, select, textarea, label, a, .drag-handle, [contenteditable]') ||
+      draggedRow || !window.getSelection().isCollapsed) return;
+  const label = event.target.closest('.row, .card-line')?.querySelector('.mod-title');
+  if (label) actions['open-mod'](label.dataset.id);
 });
 document.addEventListener('focusin', event => {
   if (event.target.matches('[data-order-position]')) event.target.select();
@@ -1135,9 +1283,9 @@ document.addEventListener('focusout', event => {
 });
 document.addEventListener('change', event => {
   if (event.target.matches('[data-match], #match-all')) return updateMatchSelection(event.target);
-  if (event.target.name === 'suggestNexus') {
+  if (event.target.name === 'suggestNexus' || event.target.name === 'autoNexus') {
     if (loading) render();
-    else perform(() => app.invoke('nexus:suggestions', event.target.checked));
+    else perform(() => app.invoke(event.target.name === 'autoNexus' ? 'nexus:auto' : 'nexus:suggestions', event.target.checked));
     return;
   }
   if (event.target.matches('#update-settings input[type="checkbox"]')) {
@@ -1187,10 +1335,6 @@ document.addEventListener('submit', async event => {
     }
     $('dialog').close();
     action?.(form);
-  } else if (event.target.id === 'nexus-lookup') {
-    perform(async () => { details = await app.invoke('nexus:mod', form.get('query')); });
-  } else if (event.target.id === 'nexus-link') {
-    downloadNexus({ link: form.get('link') });
   } else if (event.target.id === 'paste-preset') {
     perform(async () => {
       const result = await app.invoke('presets:paste', form.get('json'));
@@ -1265,6 +1409,10 @@ document.addEventListener('drop', async event => {
   }
 });
 if (app) {
+  $('dialog').addEventListener('close', () => {
+    const key = $('dialog-form').querySelector('input[name="key"]');
+    if (key && !$('dialog').open) key.value = '';
+  });
   $('content').innerHTML = '<div class="loading">Opening Ringward…</div>';
   app.onProgress(data => {
     $('operation').hidden = !data;
@@ -1274,12 +1422,31 @@ if (app) {
     if (data.fraction === null) progress.removeAttribute('value');
     else progress.value = data.fraction;
   });
-  app.onIncoming(() => { if (state) getIncoming().catch(error => toast(error.message, true)); });
+  app.onIdentified(async report => {
+    if (report.error) toast('Nexus identification paused. ' + report.error + ' Retry in Settings → Identify existing mods.', true);
+    else if (report.skipped?.length) toast('Some files need review. Use Manage to check their Nexus links.');
+    if (!state || !report.verified) return;
+    try {
+      const latest = await app.invoke('state');
+      for (const item of latest.mods) {
+        const local = mod(item.id);
+        if (local && item.nexus?.fileId) Object.assign(local, { nexus: item.nexus, nexusSuggestion: null });
+      }
+      void loadNexusRows().catch(() => {});
+      const source = $('nexus-source');
+      if (!loading && $('dialog').open && source && mod(source.dataset.id)?.nexus?.fileId &&
+          (!$('nexus-input')?.value && document.activeElement !== $('nexus-input'))) {
+        source.outerHTML = nexusSection(mod(source.dataset.id));
+      }
+      if (!loading && ['profile', 'library', 'reshade', 'presets'].includes(view) &&
+          !document.activeElement.matches('input, textarea, select') && !draggedRow) render();
+    } catch (error) { toast(error.message, true); }
+  });
   app.onUpdates(updateChanged);
   app.onGameEnded(code => {
     updateActionError = '';
     refresh().catch(error => toast(error.message, true));
     if (code) toast('ME3 exited with code ' + code + '. Open View log for details.', true);
   });
-  refresh().then(getIncoming).catch(error => { $('content').textContent = error.message; });
+  refresh().catch(error => { $('content').textContent = error.message; });
 }

@@ -194,6 +194,7 @@ async function importFolder(source, target) {
       if (safeEntry(item.name).length !== 1) throw new Error('This folder contains an unsafe filename.');
       const parts = [...segments, item.name];
       if (item.isDirectory()) {
+        await fs.mkdir(path.join(target, ...parts), { recursive: true });
         await visit(parts);
         continue;
       }
@@ -236,6 +237,6 @@ async function findSliderSheets(folder, files) {
 }
 
 module.exports = {
-  extractZip, extractModArchive, importFolder, inspectFiles, packageFiles,
-  findSliderSheets, isSliderImage, ARCHIVE_LIMIT, MOD_ARCHIVE, CSV_PATCH
+  extractZip, extractModArchive, importFolder, inspectFiles, packageFiles, safeEntry,
+  findSliderSheets, isSliderImage, MOD_ARCHIVE, CSV_PATCH
 };
