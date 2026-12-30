@@ -89,6 +89,8 @@ h3 { font-size: 13px; }
 .card-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; }
 .card-line + .card-line { border-top: 1px solid #30392e; }
 .card-line > div:first-child { min-width: 0; }
+.card-line small { overflow-wrap: anywhere; }
+.card-line > .actions { justify-content: flex-end; }
 .card-line strong, .row strong { display: block; overflow-wrap: anywhere; }
 .card-line small, .row small, .muted { color: var(--muted); }
 .tag { border-radius: 99px; font-size: 10px; letter-spacing: .035em; padding: 3px 8px; background: #2c332a; color: #c7cfc2; white-space: nowrap; }
@@ -146,8 +148,16 @@ th { background: var(--inset); position: sticky; top: 0; }
 .winner-label svg { width: 14px; height: 14px; }
 .review-inputs { margin-top: 14px; }
 .review-inputs summary { cursor: pointer; padding: 8px 0; font-weight: 700; }
-button.nexus-icon { color: var(--gold); vertical-align: middle; padding: 2px 4px; margin: -3px 0 -2px 3px; }
-.nexus-icon svg { width: 14px; height: 14px; }
+.row:has(.mod-title), .card-line:has(.mod-title) { cursor: pointer; }
+:is(.row,.card-line):has(.mod-title):hover { background: #282f25; }
+button.mod-title, button.mod-title:hover { border: 0; padding: 0; background: transparent; text-align: left; font-weight: 650; max-width: 100%; overflow-wrap: anywhere; }
+.remove-profile-mod { color: var(--muted); }
+button.remove-profile-mod:hover { color: var(--red); background: #422823; }
+.linked-mod span { min-width: 0; overflow-wrap: anywhere; }
+.linked-mod small { display: block; font-weight: 400; }
+.linked-mod img { width: 48px; height: 42px; object-fit: cover; border-radius: 5px; flex: none; }
+:is(.row,.card-line):hover .mod-title { color: var(--gold); }
+.row:has(.linked-mod img) > svg:first-child { display: none; }
 .nexus-source { display: grid; gap: 7px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .nexus-source h3 { margin-right: 3px; }
 .nexus-source .inline-form { margin: 0; }
@@ -164,6 +174,24 @@ pre { max-height: 380px; overflow: auto; white-space: pre-wrap; overflow-wrap: a
 dialog { max-width: min(760px, calc(100vw - 40px)); width: 100%; max-height: calc(100vh - 60px); overflow: auto; color: inherit; padding: 0; border: 1px solid #55604f; border-radius: 12px; background: #20271f; box-shadow: 0 20px 65px #000a; }
 dialog:has(.review-table) { max-width: min(1000px, calc(100vw - 40px)); }
 dialog::backdrop { background: #0b100ce0; }
+#nexus-page[open] { display: grid; grid-template-rows: auto minmax(0,1fr) auto; width: 92vw; max-width: 92vw; height: 90vh; overflow: hidden; }
+#nexus-heading { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#nexus-content { overflow: auto; padding: clamp(18px, 2.4vw, 42px); overflow-wrap: anywhere; }
+.nexus-layout { display: grid; grid-template-columns: minmax(235px, 32%) minmax(0,1fr); gap: 3vw; }
+.nexus-facts img { display: block; width: 100%; max-height: 40vh; object-fit: contain; border-radius: 8px; background: var(--bg); margin-bottom: 16px; }
+.nexus-facts dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; }
+.nexus-facts dt, .nexus-copy { color: var(--muted); }
+.nexus-facts dd { text-align: right; margin: 0; }
+.nexus-copy { white-space: pre-wrap; line-height: 1.7; max-width: 95ch; }
+.nexus-summary { font-size: 1.1rem; margin-bottom: 18px; }
+#nexus-page.local-only[open] { max-width: 890px; height: fit-content; grid-template-rows: auto minmax(0,auto) auto; }
+#nexus-page.local-only #nexus-content { padding: 20px; }
+#nexus-footer { flex-wrap: wrap; }
+#nexus-footer .danger { margin-right: auto; }
+#archive-actions { display: contents; }
+.nexus-facts dl:last-child { margin-bottom: 0; }
+#file-feedback:not(:empty) { display: block; margin-top: 12px; color: var(--gold); }
+@media (max-width: 820px) { .nexus-layout { grid-template-columns: 1fr; } }
 dialog header, dialog footer { display: flex; align-items: center; justify-content: space-between; padding: 15px 18px; gap: 8px; }
 dialog header { border-bottom: 1px solid var(--line); }
 dialog footer { justify-content: flex-end; border-top: 1px solid var(--line); }

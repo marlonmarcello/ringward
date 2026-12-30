@@ -24,6 +24,65 @@ async function setup(t) {
   return { root, source, target, manager, storage, write };
 }
 
+test('separate mods and backup folders survive a data move and preserve loadouts and snapshots', async t => {
+  const { root, source, target, manager, storage, write } = await setup(t);
+  const mod = path.join(root, 'package');
+  await fs.mkdir(path.join(mod, 'parts'), { recursive: true });
+  await fs.writeFile(path.join(mod, 'parts', 'Armor.partsbnd.dcx'), 'armor');
+  const imported = await manager.importMod(mod, manager.state.active, {}, true);
+  await write('library/archives/test.zip', 'original');
+  await write('library/unrelated.txt', 'keep');
+  const saves = manager.state.settings.saves;
+  const save = '76561198000000001/ER0000.sl2';
+  await fs.mkdir(path.dirname(path.join(saves, save)), { recursive: true });
+  await fs.writeFile(path.join(saves, save), 'save');
+  const backup = await manager.backups.create('Manual', manager.state.active, [save]);
+  const backups = path.join(root, 'myBackups');
+  const data = path.join(root, 'data');
+  await fs.mkdir(backups);
+  await fs.mkdir(data);
+  const transfer = async (to, section) => {
+    const plan = await storage.prepare(to, [], section);
+    await storage.transfer(plan, async () => {}, () => {});
+    return plan;
+  };
+  const library = await transfer(target, 'library');
+  assert.equal((await storage.removeOriginal(library, () => {})).remaining, 0);
+  await assert.rejects(fs.access(manager.modRoot(imported.id)), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(path.join(source, 'library', 'unrelated.txt'), 'utf8'), 'keep');
+  await transfer(backups, 'backups');
+  const dataMove = await transfer(data);
+  await storage.removeOriginal(dataMove, () => {});
+  assert.equal(await fs.readFile(path.join(source, 'backups', backup.id, save), 'utf8'), 'save');
+  const next = new Manager(await new Storage(source).load());
+  await next.init({});
+  assert.equal(next.at('library'), target);
+  assert.equal(await fs.readFile(path.join(next.archives, 'test.zip'), 'utf8'), 'original');
+  assert.equal(await fs.readFile(next.plan(next.state.active).winners.get('parts/armor.partsbnd.dcx').source, 'utf8'), 'armor');
+  assert.equal(await fs.readFile(path.join(await next.backups.folder(backup.id), save), 'utf8'), 'save');
+  assert.equal(next.backups.root, await fs.realpath(backups));
+  await fs.mkdir(path.join(data, 'library'));
+  await transfer(path.join(data, 'library'), 'library');
+  const reset = new Manager(data);
+  await reset.init({});
+  assert.equal(reset.state.locations.library, undefined);
+  assert.equal(await fs.readFile(path.join(reset.archives, 'test.zip'), 'utf8'), 'original');
+});
+
+test('custom locations cannot overlap, vanish silently, or replace another library', async t => {
+  const { root, source, target, storage } = await setup(t);
+  const plan = await storage.prepare(target, [], 'backups');
+  await storage.transfer(plan, async () => {}, () => {});
+  const nested = path.join(target, 'mods');
+  await fs.mkdir(nested);
+  await assert.rejects(storage.prepare(nested, [], 'library'), /separate storage/);
+  await assert.rejects(storage.prepare(path.join(source, 'scratch'), [], 'library'), /separate/);
+  await fs.rename(target, path.join(root, 'offline'));
+  await assert.rejects(new Storage(source).load(), /Reconnect/);
+  await assert.rejects(new Manager(source).init({}), /Reconnect/);
+  await assert.rejects(fs.access(target), { code: 'ENOENT' });
+});
+
 test('storage transfer preserves data and rebases managed tool, log, and backup paths', async t => {
   const { source, target, manager, storage, write } = await setup(t);
   await write('library/mod/config.ini', 'mod settings');

@@ -1,12 +1,12 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createReadStream, createWriteStream } = require('node:fs');
+const { createWriteStream } = require('node:fs');
 const { randomUUID, createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { TextDecoder } = require('node:util');
 const {
-  extractZip, extractModArchive, importFolder, inspectFiles, packageFiles,
-  findSliderSheets, isSliderImage, ARCHIVE_LIMIT, MOD_ARCHIVE, CSV_PATCH
+  extractZip, extractModArchive, importFolder, inspectFiles, packageFiles, safeEntry,
+  findSliderSheets, isSliderImage, MOD_ARCHIVE, CSV_PATCH
 } = require('./archive.cjs');
 const { exists, atomicWrite, run, gameRunning, saveFiles, assertSaveTarget } = require('./platform.cjs');
 const {
@@ -14,8 +14,12 @@ const {
   appearanceKey, listFavorites, addFavorite, removeFavorite
 } = require('./appearance.cjs');
 const nexus = require('./nexus.cjs');
+const { downloadTo } = require('./tool-download.cjs');
 const reshade = require('./reshade.cjs');
 const { BackupStorage } = require('./backups.cjs');
+const { validateLocations, within } = require('./storage.cjs');
+const { hashFile, fingerprint, retainArchive, finishMove, finishFolderMove } = require('./originals.cjs');
+const { migrateLibrary, modFolder, newDirectory } = require('./library.cjs');
 
 const SMITHBOX = {
   name: 'Smithbox 2.2.6',
@@ -71,22 +75,6 @@ async function scanCsv(folder, files) {
   return { csvs, rejected };
 }
 
-async function hashFile(file, archiveHash) {
-  const hash = createHash('sha256');
-  for await (const block of createReadStream(file)) {
-    hash.update(block);
-    archiveHash?.update(block);
-  }
-  return hash.digest('hex');
-}
-
-// MD5 is the lookup key required by Nexus. Keep SHA-256 for duplicate checks.
-async function fingerprint(file) {
-  const lookup = createHash('md5');
-  const sha256 = await hashFile(file, lookup);
-  return { sha256, md5: lookup.digest('hex') };
-}
-
 function importKind({ archive, looseCsv, appearancePreset }) {
   // A loose CSV's filename can select its Smithbox table.
   if (looseCsv) return 'csv:' + path.parse(archive).name.toLowerCase();
@@ -134,12 +122,10 @@ class Manager {
 
   async init(detected) {
     await fs.mkdir(this.root, { recursive: true });
-    for (const folder of ['library', 'backups', 'runs', 'scratch', 'tools']) {
-      await fs.mkdir(this.at(folder), { recursive: true });
-    }
     this.db = this.at('manager.json');
     if (await exists(this.db)) {
       this.state = JSON.parse(await fs.readFile(this.db, 'utf8'));
+      await validateLocations(this.root, this.state);
       const olderMods = this.state.mods.filter(mod => !mod.csvs && mod.files.some(file => CSV_PATCH.test(file)));
       if (olderMods.length) {
         for (const mod of olderMods) mod.csvs = (await scanCsv(this.modRoot(mod.id), mod.files)).csvs;
@@ -153,11 +139,25 @@ class Manager {
       };
       await this.commit(this.state);
     }
+    for (const folder of ['library', 'backups', 'runs', 'scratch', 'tools']) {
+      if (!this.state.locations?.[folder]) await fs.mkdir(this.at(folder), { recursive: true });
+    }
+    await migrateLibrary(this);
+    this.backups.root = this.at('backups');
     await this.backups.retryDeletions().catch(() => {});
   }
 
-  at(...parts) { return path.join(this.root, ...parts); }
-  modRoot(modId) { return this.at('library', modId); }
+  at(first, ...rest) {
+    const configured = ['library', 'backups'].includes(first) && this.state?.locations?.[first];
+    return path.join(configured || path.join(this.root, first || ''), ...rest);
+  }
+  get archives() { return this.at('library', 'archives'); }
+  get protectedFolders() {
+    const { saves, game } = this.state.settings;
+    return [this.root, this.at('library'), this.at('backups'), saves, game && path.dirname(game),
+      path.dirname(process.execPath)];
+  }
+  modRoot(modId) { return modFolder(this.at('library'), this.mod(modId)); }
   progress(message, fraction = null) { this.onProgress?.({ message, fraction }); }
 
   async commit(next) {
@@ -259,17 +259,59 @@ class Manager {
     });
   }
 
+  async modStorage(id) {
+    const item = this.mod(id);
+    const folder = this.modRoot(item.id);
+    if (item.importedFolder || !MOD_ARCHIVE.test(item.archive)) return { folder, archived: false };
+    const name = item.originalArchive;
+    const missing = { folder, archived: true, archive: null };
+    if (!name || path.basename(name) !== name || !MOD_ARCHIVE.test(name) || safeEntry(name).length !== 1) return missing;
+    const archive = path.join(this.archives, name);
+    try {
+      if (!(await fs.lstat(archive)).isFile() || path.relative(archive, await fs.realpath(archive))) return missing;
+      return { folder, archived: true, archive };
+    } catch (error) {
+      if (error.code === 'ENOENT') return missing;
+      throw error;
+    }
+  }
+
+  async locateArchive(id, original) {
+    const item = this.mod(id);
+    if (item.importedFolder || !MOD_ARCHIVE.test(item.archive) || !MOD_ARCHIVE.test(original) ||
+        !(await fs.lstat(original)).isFile()) throw new Error('Select the original mod archive.');
+    this.progress('Checking the original archive…');
+    const digest = await fingerprint(original);
+    const matches = item.sourceKey ? item.sourceKey === 'archive:' + digest.sha256 :
+      await this.matchesLegacyArchive(item, original);
+    if (!matches) throw new Error('This archive differs from the one you imported. Choose the original download.');
+    await this.storeOriginal(id, original, digest);
+  }
+
+  async storeOriginal(id, file, digest) {
+    const stored = await retainArchive(this.archives, file, path.basename(file), digest.sha256);
+    await this.update(state => {
+      const saved = state.mods.find(mod => mod.id === id);
+      saved.originalArchive = stored;
+      saved.sourceKey = 'archive:' + digest.sha256;
+      saved.archiveMd5 = digest.md5;
+    });
+  }
+
   async verifyNexus(id, key, original) {
     const mod = this.mod(id);
     let md5 = mod.archiveMd5;
     if (!md5) {
       if (!original || !mod.sourceKey || !MOD_ARCHIVE.test(mod.archive)) throw new Error('Select the original mod archive.');
-      this.progress('Checking the original archive…');
-      const digest = await fingerprint(original);
-      if (mod.sourceKey !== 'archive:' + digest.sha256) throw new Error('This archive differs from the one you imported.');
-      md5 = digest.md5;
+      await this.locateArchive(id, original);
+      md5 = this.mod(id).archiveMd5;
     }
     const match = await nexus.matchArchive(key, md5);
+    await this.linkVerified(id, md5, match);
+  }
+
+  async linkVerified(id, md5, match) {
+    const mod = this.mod(id);
     if (mod.nexus && mod.nexus.modId !== match.modId) {
       throw new Error('This archive matches Nexus #' + match.modId + '. Your existing link was kept. Unlink it first to switch.');
     }
@@ -281,6 +323,97 @@ class Manager {
       item.archiveMd5 = md5;
       delete item.nexusIgnored;
     });
+  }
+
+  async matchesLegacyArchive(item, file) {
+    const stage = await fs.mkdtemp(this.at('scratch', 'identify-'));
+    try {
+      const files = (await extractModArchive(file, stage, path.basename(file))).sort();
+      const expected = [...item.files].sort();
+      if (!files.length || files.length !== expected.length || files.some((name, i) => name !== expected[i])) return false;
+      return await hashModContents(stage, files) === await hashModContents(this.modRoot(item.id), files);
+    } finally {
+      await fs.rm(stage, { recursive: true, force: true });
+    }
+  }
+
+  async scanArchives(directory, key) {
+    const items = this.state.mods.filter(item => !item.importedFolder && MOD_ARCHIVE.test(item.archive));
+    const missing = new Map();
+    for (const item of items) {
+      if (!item.archiveMd5 || (directory && (!item.originalArchive || !await exists(path.join(this.archives, item.originalArchive))))) {
+        missing.set(item.id, item);
+      }
+    }
+    let recovered = 0;
+    const errors = [];
+    const files = directory ? (await fs.readdir(directory, { withFileTypes: true }))
+      .filter(entry => entry.isFile() && MOD_ARCHIVE.test(entry.name)) : [];
+    for (const [index, entry] of files.entries()) {
+      if (!missing.size) break;
+      const file = path.join(directory, entry.name);
+      this.progress('Checking ' + entry.name + '…', index / files.length);
+      try {
+        const digest = await fingerprint(file);
+        const sourceKey = 'archive:' + digest.sha256;
+        const candidates = [...missing.values()];
+        let item = candidates.find(mod => mod.sourceKey === sourceKey);
+        if (!item) {
+          // A name can narrow the search, but never proves the contents.
+          const legacy = candidates.filter(mod => !mod.sourceKey && mod.archive.toLowerCase() === entry.name.toLowerCase());
+          if (legacy.length !== 1 || !await this.matchesLegacyArchive(legacy[0], file)) continue;
+          if (await hashFile(file) !== digest.sha256) throw new Error('Archive changed during scan.');
+          item = legacy[0];
+        }
+        await this.storeOriginal(item.id, file, digest);
+        missing.delete(item.id);
+        recovered++;
+      } catch (error) {
+        errors.push(entry.name + ' — ' + error.message);
+      }
+    }
+    const result = await this.identifyArchives(items.map(item => item.id), key, { manual: true });
+    result.recovered = recovered;
+    result.skipped.push(...errors, ...[...missing.values()].map(item => item.name + ' — Original archive needed'));
+    return result;
+  }
+
+  async identifyArchives(ids, key, { active = () => true, write = task => task(), manual = false } = {}) {
+    const report = { verified: 0, skipped: [], error: '' };
+    const eligible = id => this.state.mods.find(item => item.id === id && item.archiveMd5 &&
+      !item.nexusIgnored && !item.nexus?.fileId);
+    if (!key) return report;
+    for (const id of ids) {
+      const item = eligible(id);
+      if (!item || !active()) continue;
+      if (manual) this.progress('Checking ' + item.name + ' on Nexus…');
+      let match;
+      try {
+        match = await nexus.matchArchive(key, item.archiveMd5);
+      } catch (error) {
+        if (!error.noMatch) {
+          report.error = error.message;
+          break;
+        }
+        report.skipped.push(item.name + ' — No unique file match');
+        continue;
+      }
+      // Import lookups run outside the foreground operation lock. Recheck all
+      // user choices after the request, inside the serialized write.
+      await write(async () => {
+        const current = eligible(id);
+        if (!active() || current?.archiveMd5 !== item.archiveMd5) return;
+        if (current.nexus && current.nexus.modId !== match.modId) {
+          report.skipped.push(current.name + ' — Kept your link instead of Nexus #' + match.modId);
+        } else if (this.nexusMod(match)) {
+          report.skipped.push(current.name + ' — File already linked to another item');
+        } else {
+          await this.linkVerified(id, item.archiveMd5, match);
+          report.verified++;
+        }
+      });
+    }
+    return report;
   }
 
   async matchingContents(mod, staged) {
@@ -302,21 +435,22 @@ class Manager {
     return null;
   }
 
-  async rememberDuplicate(existing, { sourceKey, contentHash, archiveMd5, nexus }) {
+  async rememberDuplicate(existing, { sourceKey, contentHash, archiveMd5, archive }, source) {
     const sameArchive = !existing.sourceKey || existing.sourceKey === sourceKey;
-    const attach = nexus && !existing.nexusIgnored && (!existing.nexus ||
-      (!existing.nexus.fileId && existing.nexus.modId === nexus.modId));
+    const restore = source && sameArchive && archiveMd5 && !existing.importedFolder && MOD_ARCHIVE.test(existing.archive) &&
+      !(await this.modStorage(existing.id)).archive;
+    const restored = restore ? await retainArchive(this.archives, source, archive, sourceKey.slice('archive:'.length)) : null;
     if ((!existing.sourceKey && sourceKey) || (!existing.contentHash && contentHash) ||
-        (!existing.archiveMd5 && archiveMd5 && sameArchive) || attach) {
+        (!existing.archiveMd5 && archiveMd5 && sameArchive) || restored) {
       await this.update(state => {
         const saved = state.mods.find(item => item.id === existing.id);
         saved.sourceKey ??= sourceKey;
         saved.contentHash ??= contentHash;
+        if (restored) saved.originalArchive = restored;
         if (archiveMd5 && sameArchive) saved.archiveMd5 ??= archiveMd5;
-        if (attach) saved.nexus = nexus;
       });
     }
-    return duplicateImport(existing);
+    return { ...duplicateImport(existing), archiveRestored: Boolean(restored) };
   }
 
   async editProfile(data) {
@@ -407,7 +541,7 @@ class Manager {
   }
 
   async importMod(source, profileId, metadata = {}, folder = false) {
-    const archive = metadata.archive || path.basename(source);
+    const archive = path.basename(source);
     const looseCsv = !folder && CSV_PATCH.test(archive);
     const appearancePreset = !folder && PRESET_FILE.test(archive);
     const looseVisual = !folder && reshade.INI.test(archive);
@@ -415,13 +549,13 @@ class Manager {
       throw new Error('Choose a mod archive, Smithbox CSV, ReShade INI, Elden Sliders JSON, or extracted folder.');
     }
     if (profileId) this.profile(this.state, profileId);
-    const nexusMatch = this.nexusMod(metadata.nexus);
-    if (nexusMatch) return duplicateImport(nexusMatch);
 
     let sourceInfo;
     let sourceKey;
     let archiveMd5;
-    if (!folder) {
+    if (folder) {
+      sourceInfo = await fs.lstat(source);
+    } else {
       sourceInfo = await fs.stat(source);
       if (!sourceInfo.isFile()) throw new Error('Choose a regular mod file.');
       if (appearancePreset && sourceInfo.size > PRESET_LIMIT) throw new Error('Choose a preset JSON file under 1 MB.');
@@ -432,12 +566,12 @@ class Manager {
       archiveMd5 = digest.md5;
       sourceKey = importKind({ archive, looseCsv, appearancePreset }) + ':' + digest.sha256;
       const existing = this.state.mods.find(mod => mod.sourceKey === sourceKey);
-      if (existing) return this.rememberDuplicate(existing, { sourceKey, archiveMd5, nexus: metadata.nexus });
+      if (existing) return this.rememberDuplicate(existing, { sourceKey, archiveMd5, archive }, source);
     }
     this.progress('Importing ' + archive + '…');
     const modId = id();
-    const scratch = await fs.mkdtemp(this.at('scratch', 'import-'));
-    let moved = false;
+    const scratch = await fs.mkdtemp(this.at('library', '.import-'));
+    let movedTo;
     try {
       let files;
       let presetName = '';
@@ -447,10 +581,8 @@ class Manager {
         presetName = (await readAppearancePreset(file)).name;
         files = ['appearance.json'];
       } else if (looseCsv) {
-        // Use a fixed local filename for Nexus downloads while preserving the table name in the archive label.
-        const local = metadata.nexus ? 'patch.csv' : path.basename(source);
-        await fs.copyFile(source, path.join(scratch, local));
-        files = [local];
+        await fs.copyFile(source, path.join(scratch, archive));
+        files = [archive];
       } else if (looseVisual) {
         await fs.copyFile(source, path.join(scratch, 'Preset.ini'));
         files = ['Preset.ini'];
@@ -465,8 +597,8 @@ class Manager {
       }
       const { csvs, rejected } = await scanCsv(scratch, files);
       const mod = {
-        id: modId, name: cleanName(presetName || metadata.name, folder ? archive : archive.replace(/\.[^.]+$/, '')), archive,
-        files, ...inspectFiles(files), csvs, looseCsv, nexus: metadata.nexus || null
+        id: modId, name: cleanName(presetName, folder ? archive : archive.replace(/\.[^.]+$/, '')), archive,
+        files, ...inspectFiles(files), csvs, looseCsv, nexus: null, customName: false
       };
       const visualPresets = await reshade.inspectPresets(scratch, files);
       if ((looseVisual || metadata.visualOnly) && !visualPresets.length) {
@@ -475,7 +607,7 @@ class Manager {
       if (visualPresets.length) {
         mod.reshadePresets = visualPresets;
         mod.reshadeOnly = !mod.candidates.length && !csvs.length;
-        if (mod.reshadeOnly && !looseVisual && !metadata.name && visualPresets.length === 1) {
+        if (mod.reshadeOnly && !looseVisual && visualPresets.length === 1) {
           mod.name = cleanName(path.posix.basename(visualPresets[0].file, path.posix.extname(visualPresets[0].file)).replaceAll('_', ' '), mod.name);
         }
         // ReShade always comes from the verified installer, never a preset archive.
@@ -503,9 +635,15 @@ class Manager {
       if (archiveMd5) mod.archiveMd5 = archiveMd5;
       this.progress('Checking library for duplicates…');
       const existing = await this.matchingContents(mod, scratch);
-      if (existing) return await this.rememberDuplicate(existing, mod);
-      await fs.rename(scratch, this.modRoot(modId));
-      moved = true;
+      if (existing) return await this.rememberDuplicate(existing, mod, source);
+      if (archiveMd5) {
+        this.progress('Saving the original archive…');
+        mod.originalArchive = await retainArchive(this.archives, source, archive, sourceKey.slice('archive:'.length));
+      }
+      mod.directory = await newDirectory(this.at('library'), this.state.mods, mod);
+      const destination = modFolder(this.at('library'), mod);
+      await fs.rename(scratch, destination);
+      movedTo = destination;
       await this.update(state => {
         state.mods.push(mod);
         if (profileId && profileId !== VANILLA && !mod.sliderSheets && !appearancePreset && !mod.reshadeOnly) {
@@ -513,14 +651,27 @@ class Manager {
           profile.mods.push(modEntry(mod));
         }
       });
-      return { name: mod.name, warnings, sliderGuide: Boolean(mod.sliderSheets), appearancePreset,
-        reshadePreset: Boolean(visualPresets.length), nexusSuggestion: nexus.suggestion(mod) };
     } catch (error) {
-      if (moved) await fs.rm(this.modRoot(modId), { recursive: true, force: true });
+      if (movedTo) await fs.rm(movedTo, { recursive: true, force: true });
       throw error;
     } finally {
-      if (!moved) await fs.rm(scratch, { recursive: true, force: true });
+      if (!movedTo) await fs.rm(scratch, { recursive: true, force: true });
     }
+    // The library entry is committed. A cleanup failure must never roll it back.
+    const saved = this.mod(modId);
+    const warnings = [...saved.warnings];
+    if (folder && metadata.moveFolder === true) {
+      this.progress('Verifying the imported folder…');
+      const warning = await finishFolderMove(source, sourceInfo, movedTo, saved.files, this.protectedFolders);
+      if (warning) warnings.push(warning);
+    }
+    if (saved.originalArchive && metadata.moveArchive === true) {
+      const warning = await finishMove(source, sourceInfo, path.join(this.archives, saved.originalArchive),
+        sourceKey.slice('archive:'.length), this.protectedFolders);
+      if (warning) warnings.push(warning);
+    }
+    return { id: modId, name: saved.name, warnings, sliderGuide: Boolean(saved.sliderSheets), appearancePreset,
+      reshadePreset: Boolean(saved.reshadePresets?.length), nexusSuggestion: nexus.suggestion(saved) };
   }
 
   async sliderSheet(modId, index) {
@@ -611,26 +762,18 @@ class Manager {
     return { slot: result.slot, already: false };
   }
 
-  async download(request, key, profileId) {
-    const existing = this.nexusMod(request);
-    if (existing) return duplicateImport(existing);
-    const temp = await fs.mkdtemp(this.at('scratch', 'nexus-'));
-    try {
-      const file = path.join(temp, 'mod.archive');
-      const metadata = await nexus.downloadMod(key, request, file, ARCHIVE_LIMIT, fraction => {
-        this.progress('Downloading from Nexus Mods…', fraction);
-      });
-      return await this.importMod(file, profileId, metadata);
-    } finally {
-      await fs.rm(temp, { recursive: true, force: true });
-    }
-  }
-
   async renameMod(modId, value) {
     this.mod(modId);
     await this.update(state => {
       const mod = state.mods.find(item => item.id === modId);
-      mod.name = cleanName(value, mod.name);
+      if (value === null) {
+        mod.name = mod.importName || mod.name;
+        mod.customName = false;
+      } else if (value !== mod.name) {
+        mod.importName ??= mod.name;
+        mod.name = cleanName(value, mod.name);
+        mod.customName = true;
+      }
     });
   }
 
@@ -638,7 +781,7 @@ class Manager {
     this.mod(modId);
     await this.assertClosed();
     const source = this.modRoot(modId);
-    const trash = this.at('scratch', 'removed-' + modId);
+    const trash = this.at('library', '.removed-' + modId);
     await fs.rename(source, trash);
     try {
       await this.update(state => {
@@ -719,6 +862,13 @@ class Manager {
     if (value && field === 'game' && path.basename(value).toLowerCase() !== 'eldenring.exe') throw new Error('Choose eldenring.exe.');
     if (value && field === 'me3' && path.basename(value).toLowerCase() !== 'me3.exe') throw new Error('Choose me3.exe.');
     if (value && field === 'smithbox') await this.assertSmithbox(value);
+    if (value && ['game', 'saves'].includes(field)) {
+      const selected = await fs.realpath(field === 'game' ? path.dirname(value) : value);
+      const folders = field === 'game' ? ['library', 'backups'] : ['library'];
+      for (const managed of folders.map(key => this.at(key))) {
+        if (within(managed, selected) || within(selected, managed)) throw new Error('Choose separate folders for the game, saves, mods and backups.');
+      }
+    }
     await this.update(state => { state.settings[field] = value; });
   }
 
@@ -748,7 +898,7 @@ class Manager {
         const archive = path.join(scratch, 'release.zip');
         const downloading = 'Downloading ' + release.name + '…';
         this.progress(downloading);
-        await nexus.downloadTo(release.url, archive, release.limit, fraction => this.progress(downloading, fraction));
+        await downloadTo(release.url, archive, release.limit, fraction => this.progress(downloading, fraction));
         if (await hashFile(archive) !== release.hash) throw new Error(release.name + ' failed its checksum.');
         this.progress('Extracting ' + release.name + '…');
         const output = path.join(scratch, 'files');
