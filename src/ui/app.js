@@ -176,12 +176,25 @@ function updateControls() {
       primary ? 'subtle' : 'primary', status === 'installing' ? 'disabled' : '') + '</div>';
 }
 
+function releaseNotes(lines) {
+  if (!lines.length) return '<p>GitHub did not include release notes.</p>';
+  return '<div class="update-notes">' + lines.map(line => {
+    const content = line.parts.map(part => {
+      const label = html(part.text);
+      if (part.url) return button('release-note', label, 'text', data(part.url) + ' title="' + html(part.url) + '"');
+      return part.code ? '<code>' + label + '</code>' : label;
+    }).join('');
+    if (line.heading) return '<h4>' + content + '</h4>';
+    return '<p' + (line.bullet ? ' class="note-item"' : '') + '>' + content + '</p>';
+  }).join('') + '</div>';
+}
+
 function openUpdate() {
   const release = updateState.release;
   if (!release) return;
   updateActionError = '';
   dialog('Update to Ringward v' + release.version, '<h3>Release notes</h3>' +
-    (release.notes ? '<pre class="update-notes">' + html(release.notes) + '</pre>' : '<p>GitHub did not include release notes.</p>') +
+    releaseNotes(release.notes) +
     '<div id="update-controls">' + updateControls() + '</div>');
 }
 
@@ -1077,6 +1090,7 @@ function importResult(result) {
 const actions = {
   nav: navigate,
   'updates-open': openUpdate,
+  'release-note': url => perform(() => app.invoke('open:external', 'release-note', { url }), undefined, false),
   'updates-check': () => updateAction('updates:check'),
   'updates-download': () => updateAction('updates:download'),
   'updates-manual': () => updateAction('updates:manual'),

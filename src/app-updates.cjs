@@ -22,6 +22,41 @@ function previewDefault(version) {
   return semver.major(version) === 0 || Boolean(semver.prerelease(version));
 }
 
+// Only Changesets references with matching labels and GitHub destinations
+// can become external links. All other release content stays text.
+function githubReference(label, url) {
+  if (/^@[a-z\d][a-z\d-]{0,38}$/i.test(label)) return url === 'https://github.com/' + label.slice(1);
+  const repo = 'https://github.com/' + REPO;
+  if (/^#[1-9]\d*$/.test(label)) {
+    return url === repo + '/pull/' + label.slice(1) || url === repo + '/issues/' + label.slice(1);
+  }
+  const sha = url.split('/').pop();
+  return /^[a-f\d]{7,40}$/.test(label) && /^[a-f\d]{7,40}$/.test(sha) &&
+    sha.startsWith(label) && url === repo + '/commit/' + sha;
+}
+
+function parseReleaseNotes(markdown) {
+  const lines = markdown.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return lines.map(line => {
+    const heading = /^#{1,6}\s+/.test(line);
+    const bullet = /^[-*]\s+/.test(line);
+    const content = line.replace(/^(?:#{1,6}|[-*])\s+/, '');
+    const parts = [];
+    let start = 0;
+    for (const match of content.matchAll(/\[([^\[\]]{1,128})\]\(([^()\s]+)\)|`([^`]+)`/g)) {
+      if (match.index > start) parts.push({ text: content.slice(start, match.index) });
+      if (match[3]) parts.push({ text: match[3], code: true });
+      else {
+        const text = match[1].replace(/^`(.+)`$/, '$1');
+        parts.push(githubReference(text, match[2]) ? { text, url: match[2] } : { text });
+      }
+      start = match.index + match[0].length;
+    }
+    if (start < content.length) parts.push({ text: content.slice(start) });
+    return { heading, bullet, parts };
+  });
+}
+
 function selectRelease(releases, current, previews, installed) {
   let newest = null;
   for (const release of releases) {
@@ -185,7 +220,7 @@ class AppUpdates {
         newest = selectRelease(releases, newest?.version ?? this.version, previews, Boolean(this.scope)) ?? newest;
         if (!/<[^>]+>;\s*rel="next"/.test(response.headers.get('link') ?? '')) break;
       }
-      this.release = newest;
+      this.release = newest && { ...newest, notes: parseReleaseNotes(newest.notes) };
       this.setStatus(this.release ? 'available' : 'current');
     } catch {
       this.setStatus(this.release ? 'available' : 'error', 'Could not check GitHub for updates. Try again later.');
@@ -199,6 +234,13 @@ class AppUpdates {
   downloadUrl() {
     if (!this.release) throw new Error('Check for an available update first.');
     return this.assetUrl(this.release.name);
+  }
+
+  noteUrl(url) {
+    if (!url || !this.release?.notes.some(line => line.parts.some(part => part.url === url))) {
+      throw new Error('Unknown release note link.');
+    }
+    return url;
   }
 
   async download() {

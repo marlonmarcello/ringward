@@ -383,6 +383,7 @@ function registerActions() {
   register('open:external', (key, params) => {
     let url = Object.hasOwn(urls, key) ? urls[key] : '';
     if (key === 'nexus-page') url = nexus.NEXUS + '/mods/' + nexus.parseMod(params?.modId);
+    if (key === 'release-note') url = updates.noteUrl(params?.url);
     if (!url) throw new Error('Unknown external link.');
     return shell.openExternal(url);
   });

@@ -114,8 +114,10 @@ The merge build fetches pinned Smithbox reference assemblies. Set `SMITHBOX_DIR`
 ### Publishing a release
 
 1. Run `npm run changeset` on a feature branch and include the resulting note in the PR. Pick the version bump and describe the change from a user's perspective.
-2. After changes merge to `main` and CI passes, Changesets opens or updates **Version Ringward** with the version bump, lockfile, and [changelog](CHANGELOG.md). Review and merge it through the usual branch protection checks.
+2. After changes merge to `main` and CI passes, Changesets opens or updates **Version Ringward** with the version bump, lockfile, and [changelog](CHANGELOG.md). [@changesets/changelog-github](https://changesets.dev/packages/changelog-github) links entries to commits, pull requests, and contributors when available. Review and merge the version PR through the usual branch protection checks.
 3. The version bump on `main` triggers a Windows build. After it passes, GitHub Actions creates the tag and publishes the installer, portable ZIP, SHA-256 checksums, signed build attestation, and release notes from the changelog. The 0.x builds are development previews.
+
+CI supplies `GITHUB_TOKEN` for changelog generation. To preview a release locally, set it in your shell and run `npm run version:release` in a disposable checkout. This command bumps the version and consumes pending changesets. Writing a changeset with `npm run changeset` requires no token.
 
 The version PR requires **Allow GitHub Actions to create and approve pull requests** under **Settings → Actions → General → Workflow permissions**. Ringward's workflow creates the PR and leaves review and merge to maintainers. GitHub may require a maintainer to approve workflow runs on bot-created PRs. [Changesets automation](https://github.com/changesets/changesets/blob/main/docs/automating-changesets.md), [GitHub token behavior](https://docs.github.com/en/actions/concepts/security/github_token)
 

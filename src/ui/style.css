@@ -53,7 +53,12 @@ svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width:
 #update-status { margin-top: 5px; }
 .update-indicator { padding: 4px 6px; margin-left: -6px; font-size: 11px; }
 .update-indicator svg { width: 12px; height: 12px; }
-.update-notes { margin: 8px 0 14px; font: inherit; }
+.update-notes { margin: 8px 0 14px; max-height: 380px; overflow: auto; overflow-wrap: anywhere; padding: 14px 18px; background: var(--inset); border: 1px solid var(--line); border-radius: 7px; }
+.update-notes h4 { margin: 14px 0 8px; color: var(--gold); }
+.update-notes h4:first-child { margin-top: 0; }
+.update-notes p { margin-left: 15px; }
+.update-notes .note-item { display: list-item; }
+.update-notes button.text { display: inline; text-decoration: underline; text-underline-offset: 3px; }
 #update-controls progress { width: 100%; }
 .dot { width: 7px; height: 7px; border-radius: 100%; background: #72806f; display: inline-block; flex: 0 0 auto; }
 .dot.on { background: #a3c891; box-shadow: 0 0 10px #a3c89140; }
