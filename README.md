@@ -7,6 +7,7 @@
 <p align="center">
   <a href="https://github.com/marlonmarcello/ringward/releases">Download for Windows</a>
   · <a href="#getting-started">Getting started</a>
+  · <a href="#nexus-integration">Nexus integration</a>
   · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -22,7 +23,7 @@
 | **Character presets** | Paste or import JSON from **Elden Sliders** and **Elden Bling Sliders**. Add, replace, or remove entries in the selected save’s in-game Favorites. Ringward backs up the save before each edit. |
 | **Save backups** | Keep an isolated save per profile, take manual or automatic snapshots, and restore an earlier snapshot while preserving all current saves. Rename, delete, or open a snapshot from its Manage menu. |
 | **ReShade** | Install the standard runtime and managed shader collections, then import a preset archive or INI. Presets are independent of gameplay profiles. Tutorial progress, overlay settings, and saved preset edits carry over between launches. |
-| **Nexus Mods** | Import a manual download and link it to its Nexus page. An optional API key enables checksum matching, thumbnails and cached mod details. |
+| **[Nexus integration](#nexus-integration)** | Link imported mods to their Nexus pages. Connect an optional API key for checksum matching, thumbnails, and cached mod details. |
 
 ## Getting started
 
@@ -32,10 +33,31 @@
 
    Both builds are unsigned and use the same Ringward app data folder for settings, mods, and backups.
 2. In **Settings → Game & loader**, confirm the Steam copy of Elden Ring. If ME3 is missing, choose **Install ME3** or point Ringward at an existing `me3.exe`.
-3. For Nexus mods, choose **Manual download** in your browser. Drop a mod archive or folder onto **Loadout**. Click the row and choose **Manage** to select an asset folder, configure DLLs, or select CSV patches. Mods farther down the load order have higher priority.
-4. For mods with regulation edits, install **Smithbox** in Settings and select **Review & build**. Then choose **Launch offline** to start with your loadout.
+3. On Nexus Mods, choose **Manual download** in your browser. In Ringward, drop the archive or an extracted folder onto **Loadout**, or choose **Import mod** to select a file.
+4. Click a mod row and choose **Manage** to select an asset folder, configure DLLs, or select CSV patches. Mods farther down the load order have higher priority.
+5. For mods with regulation edits, install **Smithbox** in Settings and select **Review & build**. Then choose **Launch offline** to start with your loadout.
 
 For a standard Steam launch, choose **Vanilla** and unselect any active ReShade preset. **Settings → Game options → Startup logos** controls the logos for ME3 launches.
+
+## Nexus integration
+
+Ringward works with files you download in your browser. You can import mods and link them to Nexus pages without an account or API key.
+
+### Link a mod to its page
+
+- **Review suggestions.** Open **Mod library → Find Nexus matches**. Ringward suggests pages from archive names. Check each suggested page in your browser, then confirm or dismiss the selected matches.
+- **Add or correct a link.** Click a mod row in **Mod library** and choose **Manage**. Under **Nexus Mods**, paste an Elden Ring mod URL or ID and choose **Link page**. Use **Change** or **Unlink** to correct an existing link. Changes apply across profiles.
+- **Visit a linked page.** Click the mod row and choose **Nexus page** to open it in your browser.
+
+### Match exact files with an optional API key
+
+Open **Settings → Nexus Mods → Connect** to save a personal API key using Windows encryption. **Identify new archives** sends the archive’s MD5 checksum to Nexus after import. The archive stays on your computer. Turn this option off for manual checks, or choose **Identify existing mods** to scan your library.
+
+A page link identifies the mod. A unique checksum match also identifies the installed file and version. For example, REVENANT Grim and Lush share a Nexus page but have different files.
+
+Connected accounts load titles, thumbnails, and mod details. Previously viewed details are available offline. To undo a custom title, open the mod in **Mod library**, choose **Manage → Use Nexus name**, and save.
+
+Personal API keys are for testing and personal use. See the [Nexus Mods API policy](https://help.nexusmods.com/article/114-api-acceptable-use-policy).
 
 ## Storage and archive imports
 
@@ -54,8 +76,6 @@ Click any mod row to see **In your library** and the actions along the bottom. *
 
 The trash icon in **Loadout** removes a mod from the current profile after confirmation. To remove the extracted files and all profile entries, open the mod in **Mod library** and choose **Delete from library**. Ringward keeps the original archive.
 
-Connected accounts load Nexus titles and thumbnails in the background. Multiple variants can share a page and retain their individual file labels. Renaming a mod overrides its Nexus title. Choose **Use Nexus name** and save to undo a custom name.
-
 The data folder can be on a different local drive from Elden Ring. Prefer a short path on a local SSD with enough room for launch files and backups, and keep the drive available while playing. Network storage is unsupported by ME3. Cloud sync and offline files can interrupt loading. Individual DLL mods may have additional location requirements, and custom absolute paths inside mod configs may need updating after a transfer. [ME3 profile guidance](https://github.com/garyttierney/me3/blob/main/docs/user-guide/creating-mod-profiles.md)
 
 Ringward checks GitHub at startup and on demand in **Settings → App updates**. The update status below ME3 opens the release notes and download. Installed copies verify the installer against the signed build attestation from Ringward’s release workflow on `main` before offering **Restart and install**. Portable copies open the ZIP download. Windows can still show an unknown-publisher prompt for the installer.
@@ -72,13 +92,9 @@ A Smithbox CSV applies after that mod’s own binary regulation. Ringward identi
 | --- | --- | --- |
 | <img src="src/ui/assets/character-preset.png" width="310" alt="Import character JSON and manage in-game Favorites"> | <img src="src/ui/assets/reshade-preset.png" width="310" alt="ReShade setup and preset selection"> | <img src="src/ui/assets/save-backup.png" width="310" alt="Save backup history with restore controls"> |
 
-- **Nexus links.** Open **Mod library → Find Nexus matches** to review filename suggestions in batches. **Manage** lets you correct a link, paste a Nexus URL or mod ID, or unlink an item across profiles. **Nexus page** opens the linked page in your browser. Connecting an account adds Nexus information to the mod details, including the installed file version when verified. Previously viewed details are cached locally for offline use.
-- **File verification.** **Settings → Nexus Mods** lets you connect, test, replace or remove an optional Windows-encrypted key. Connected accounts check new archives in the background by default. Ringward sends the archive’s MD5 checksum for matching and keeps the file local. Turn off **Identify new archives** for manual checks only. **Identify existing mods** checks saved fingerprints and can also find originals. Only a unique match verifies an exact Nexus file. Variants such as Grim and Lush can share a page and keep distinct file versions.
 - **Appearance.** Export JSON from [Elden Sliders](https://eldensliders.com/) or [Elden Bling Sliders](https://eldenblingsliders.com/), then import it under **Presets**. Close the game, select the PC save you play, and add the appearance to Favorites. Image-only slider guides can be viewed from the library and entered by hand.
 - **ReShade.** Open **ReShade**, install the runtime, and select an imported preset. Ringward uses bundled shaders and textures and reports missing effects. **Uninstall ReShade** removes the managed runtime and shader collections while keeping your imported presets.
 - **Saves.** Use **Save backups** for manual snapshots and restores. A restore makes a **Before restore** snapshot of your current saves first. The page can open your main save folder or the backups folder in File Explorer. Use **Profile settings** to control automatic backups and isolated saves.
-
-Nexus Mods personal API keys are for testing and personal use. Local archive imports work independently of a Nexus account. [Nexus Mods API policy](https://help.nexusmods.com/article/114-api-acceptable-use-policy)
 
 ## Build from source
 
