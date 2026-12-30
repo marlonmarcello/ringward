@@ -76,6 +76,36 @@ test('portable checks find a ZIP and cannot start an in-app installation', async
   await assert.rejects(updates.install(), /Download and verify/);
 });
 
+test('Changesets notes link only matching Ringward references and GitHub authors in the current release', async t => {
+  const repo = 'https://github.com/marlonmarcello/ringward';
+  const pull = repo + '/pull/15';
+  const commit = repo + '/commit/' + 'a'.repeat(40);
+  const author = 'https://github.com/contributor';
+  const issue = repo + '/issues/21';
+  const body = [
+    '### Minor Changes', '',
+    '- [#15](' + pull + ') [`aaaaaaa`](' + commit + ') Thanks [@contributor](' + author + ')! - Fix [#21](' + issue + ').',
+    '  Keep `regulation.bin` in the library.',
+    '- [#16](' + pull + ') [`bbbbbbb`](' + commit + ') [@wrong](' + author + ')',
+    '- [#15](https://example.org/pull/15) [@user](https://github.com/user/settings) [text](javascript:alert)',
+    '### Patch Changes', '- 1234567: Older plain-text notes.'
+  ].join('\r\n');
+  t.mock.method(globalThis, 'fetch', async () => Response.json([release('1.0.2', { body })]));
+  const updates = new AppUpdates({ version: '1.0.0', directory: '.', enabled: true, notify: () => {} });
+  await updates.check(false);
+  const { notes } = updates.snapshot().release;
+  assert.ok(notes[0].heading && notes[1].bullet);
+  const links = notes.flatMap(line => line.parts.filter(part => part.url));
+  assert.deepEqual(links.map(part => part.text), ['#15', 'aaaaaaa', '@contributor', '#21']);
+  assert.deepEqual(links.map(part => updates.noteUrl(part.url)), [pull, commit, author, issue]);
+  assert.deepEqual(notes[2].parts[1], { text: 'regulation.bin', code: true });
+  assert.equal(notes.at(-1).parts[0].text, '1234567: Older plain-text notes.');
+  assert.throws(() => updates.noteUrl(repo + '/pull/16'), /Unknown/);
+  assert.throws(() => updates.noteUrl('file:///example'), /Unknown/);
+  updates.reset();
+  assert.throws(() => updates.noteUrl(pull), /Unknown/);
+});
+
 test('stable checks find the highest eligible version across release pages', async t => {
   const requested = [];
   t.mock.method(globalThis, 'fetch', async url => {

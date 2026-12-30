@@ -24,6 +24,7 @@
     "yauzl": "3.4.0"
   },
   "devDependencies": {
+    "@changesets/changelog-github": "2.0.1",
     "@changesets/cli": "3.0.3",
     "electron": "45.2.3",
     "electron-builder": "26.18.0"
