@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+### Minor Changes
+
+- [#15](https://github.com/marlonmarcello/ringward/pull/15) [`02eea88`](https://github.com/marlonmarcello/ringward/commit/02eea88eda52a3f14638635538af9c8a000e8354) Thanks [@marlonmarcello](https://github.com/marlonmarcello)! - Open Nexus pages from linked mods, review filename suggestions in bulk, and correct or dismiss links across profiles. Connect an optional Nexus key for background checksum matching, existing-library scans and cached mod details.
+  
+  Choose separate folders for mods and save backups. Imports move archives and folders into the library by default, with an option to keep the source. Existing mods move into readable lowercase folders under `mods`, alongside `archives` for original downloads. Linked rows open Nexus details and display cached titles and thumbnails when available.
+  
+  Click any mod row to manage it, open its extracted folder, or open and reveal its original archive from the footer. Reimporting a matching download restores a missing archive. The Loadout trash button asks before removing a mod from just the current profile.
+  
+  The Nexus downloads tab and `nxm://` handling have been removed. Use Manual download in your browser, then drop the archive into Ringward. Existing Nexus links stay in the library. Storage and startup logo settings now have shorter descriptions.
+  
+  Follow links to pull requests, commits, and contributors from the changelog and in-app release notes.
+
 ## 0.3.2
 
 ### Patch Changes
